@@ -19,6 +19,7 @@ const ROOT = path.resolve(__dirname, '../..');
 
 const FILES = {
     sync: path.join(ROOT, 'jd_cookie_sync.js'),
+    ws: path.join(ROOT, 'jd_ws_sync.js'),
     helper: path.join(ROOT, 'config_helper.js'),
     sgmodule: path.join(ROOT, 'jd_cookie_sync.sgmodule'),
     snippet: path.join(ROOT, 'jd_cookie_sync.snippet'),
@@ -275,8 +276,8 @@ function methodSequence(requests) {
     return requests.map((r) => r.method);
 }
 
-function envRow(id, value) {
-    return { id, name: 'JD_COOKIE', value };
+function envRow(id, value, name = 'JD_COOKIE') {
+    return { id, name, value };
 }
 
 module.exports = {

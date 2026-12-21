@@ -7,7 +7,7 @@ Surge / Quantumult X proxy scripts that scrape JD (京东) cookies from intercep
 No bundler, no linter, no CI. `package.json` exists **only** to pin the test command — the shipped scripts have zero dependencies and are deployed by raw GitHub URL, never from `node_modules`.
 
 ```sh
-npm test          # node --test test/*.test.js  (59 tests, ~6s, no deps)
+npm test          # node --test test/*.test.js  (82 tests, ~6s, no deps)
 ```
 
 Run the glob, not bare `node --test`: Node treats every `.js` under `test/` as a test file, so `test/helpers/harness.js` would run as a phantom empty test.
@@ -33,7 +33,8 @@ A push to `main` reaches every user on their next module refresh. There is no st
 
 | File | Role |
 |---|---|
-| `jd_cookie_sync.js` | Main script. Runs as Surge `type=http-request` on every matching JD API call. Reads `$request.headers` only (`requires-body=0`). |
+| `jd_cookie_sync.js` | Main script. Runs as Surge `type=http-request` on every matching JD API call. Reads `$request.headers` only (`requires-body=0`). Syncs `JD_COOKIE`. |
+| `jd_ws_sync.js` | WSKEY script. Same shape as the cookie script; extracts `pin`+`wskey` (paired across requests via `jd_wskey_temp`) and syncs `JD_WSCK` with value `pin=jd_xxxx;wskey=AAJxxxx;`. |
 | `config_helper.js` | Panel/manual utility. Dispatches on `$argument`: `smart-check`, `clear`, `clear-cache`. |
 | `jd_cookie_sync.sgmodule` | Surge module: script binding + `[MITM] hostname = %APPEND% api.m.jd.com`. |
 | `jd_cookie_sync.snippet` | QX equivalent (`url script-request-header`). Must stay in sync with the sgmodule's regex. |
@@ -48,8 +49,11 @@ Scripts are standalone: **no imports, no modules, no bundler**. Each file ends w
 
 **QX loader stubs `eval()` a remote file.** `Scripts/QuantumultX/*.js` fetch `config_helper.js` from `gjzbbs/jd_surge@main` at runtime — they carry no logic of their own beyond setting `$argument`. They previously pointed at a `W-Webber/jd_surge@feature-qx` fork, so QX panel users never received changes made here; if you see that fork URL reappear, it is a regression.
 
-**Trigger regex lives in two files.** `jd_cookie_sync.sgmodule` and `jd_cookie_sync.snippet` each hardcode
-`^https?:\/\/api\.m\.jd\.com\/client\.action`. Change one → change the other.
+**Trigger regex lives in two files.** `jd_cookie_sync.sgmodule` and `jd_cookie_sync.snippet` each hardcode the cookie regex
+`^https?:\/\/api\.m\.jd\.com\/client\.action` and the WSKEY regex
+`^https?:\/\/(?:sh\.jd\.com\/d\?fl=|mars\.jd\.com\/log\/sdk\/v2|api\.m\.jd\.com\/client\.action)`. Change one → change the other.
+
+**WSKEY env name is `JD_WSCK`, format `pin=jd_xxxx;wskey=AAJxxxx;`.** Not `JD_COOKIE`, not `pt_pin=` — the script writes `pin=` and keeps the trailing `;`. Identity is parsed from `pin=` or `pt_pin=` (`extractPinFromEnv`). Cache keys are `jd_wskey_cache_{pin}`, `jd_wskey_last_update_{pin}`, `jd_wskey_syncing_{pin}`; the pair cache is `jd_wskey_temp` (JSON, window 40 s, expire 60 s).
 
 Do **not** put a `functionId=` allowlist back into that regex. JD moved `functionId` out of the URL query string and into the POST request body before 2026-09; the URL is now bare `/client.action?`. With a functionId allowlist the rule matched **zero** requests, and QX/Surge report no error for that — it just looks like "nothing is being captured". That silent failure is issue #6. The script now does its own filtering on `User-Agent` + `Cookie` instead. Tests `触发正则不依赖 URL 里的 functionId` and `触发正则能匹配 2026-09 抓包里的真实 URL 形态` enforce this.
 

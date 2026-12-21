@@ -1,0 +1,343 @@
+/**
+ * jd_ws_sync.js 主脚本回归测试
+ *
+ * 锁定 wskey 同步的不变量：
+ *   1. 值格式固定为 pin=jd_xxxx;wskey=AAJxxxx;（JD_WSCK）
+ *   2. 先加后删——顺序颠倒会在脚本被杀时导致账号无 wskey 可用
+ *   3. 单账号同步锁——/client.action 并发触发
+ *   4. pin 与 wskey 分请求出现时短时配对，防串号
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const {
+    runInSurge,
+    createQinglongStub,
+    methodSequence,
+    envRow,
+    JD_UA,
+    JD_UA_CFNETWORK,
+    JD_UA_H5,
+    FULL_CONFIG
+} = require('./helpers/harness');
+
+const WSCK_VALUE = 'pin=jd_testuser;wskey=AAJtest1234567890;';
+const OLD_WSCK = 'pin=jd_testuser;wskey=AAJold0000000000;';
+const PIN = 'jd_testuser';
+const oldEnvs = () => [envRow(7, OLD_WSCK, 'JD_WSCK')];
+
+function config(extra = {}) {
+    return { ...FULL_CONFIG, ...extra };
+}
+
+function headers(cookie) {
+    return { 'User-Agent': JD_UA, Cookie: cookie };
+}
+
+test('wskey 变化时新增 JD_WSCK 变量并携带 pin=...;wskey=...;', async () => {
+    const qinglong = createQinglongStub({ envs: oldEnvs() });
+    const { requests } = await runInSurge('ws', {
+        store: config(),
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    const add = requests.find((r) => r.method === 'POST');
+    assert.ok(add, '应当发出新增请求');
+    const body = JSON.parse(add.body);
+    assert.equal(body[0].name, 'JD_WSCK');
+    assert.equal(body[0].value, WSCK_VALUE);
+});
+
+test('先加后删：新增必须早于删除', async () => {
+    const qinglong = createQinglongStub({ envs: oldEnvs() });
+    const { requests } = await runInSurge('ws', {
+        store: config(),
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    const seq = methodSequence(requests);
+    const addIdx = seq.indexOf('POST');
+    const delIdx = seq.indexOf('DELETE');
+    assert.ok(addIdx !== -1 && delIdx !== -1, '应当既有新增又有删除');
+    assert.ok(addIdx < delIdx, `新增必须早于删除（add@${addIdx} delete@${delIdx}）`);
+});
+
+test('删除请求体必须是整数数组', async () => {
+    const qinglong = createQinglongStub({ envs: oldEnvs() });
+    const { requests } = await runInSurge('ws', {
+        store: config(),
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    const del = requests.find((r) => r.method === 'DELETE');
+    assert.equal(del.body, '[7]');
+});
+
+test('新增失败时保留旧变量，不发删除请求', async () => {
+    const qinglong = createQinglongStub({ envs: oldEnvs(), addFails: true });
+    const { requests, notifications } = await runInSurge('ws', {
+        store: config(),
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.ok(!methodSequence(requests).includes('DELETE'));
+    assert.ok(notifications.some((n) => n.subtitle.includes('同步失败')));
+});
+
+test('新值撞上 unique violation 时跳过清理', async () => {
+    const qinglong = createQinglongStub({ envs: oldEnvs(), addDuplicate: true });
+    const { requests, notifications } = await runInSurge('ws', {
+        store: config(),
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.ok(!methodSequence(requests).includes('DELETE'));
+    assert.equal(notifications.length, 0);
+});
+
+test('新增失败时不写缓存', async () => {
+    const store = config();
+    const qinglong = createQinglongStub({ envs: oldEnvs(), addFails: true });
+    await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.equal(store[`jd_wskey_cache_${PIN}`], undefined);
+});
+
+test('同步成功后写入缓存与时间戳', async () => {
+    const store = config();
+    const qinglong = createQinglongStub({ envs: oldEnvs() });
+    await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.equal(store[`jd_wskey_cache_${PIN}`], WSCK_VALUE);
+    assert.ok(Number(store[`jd_wskey_last_update_${PIN}`]) > 0);
+});
+
+test('同步锁：已被占用时完全跳过', async () => {
+    const store = config({ [`jd_wskey_syncing_${PIN}`]: String(Date.now()) });
+    const qinglong = createQinglongStub({ envs: oldEnvs() });
+    const { requests } = await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.equal(requests.length, 0);
+});
+
+test('同步锁：过期锁不阻塞', async () => {
+    const store = config({ [`jd_wskey_syncing_${PIN}`]: String(Date.now() - 120000) });
+    const qinglong = createQinglongStub({ envs: oldEnvs() });
+    const { requests } = await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.ok(requests.length > 0);
+});
+
+test('同步锁：正常结束与失败都释放', async () => {
+    const store = config();
+    await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong: createQinglongStub({ envs: oldEnvs() })
+    });
+    assert.equal(store[`jd_wskey_syncing_${PIN}`], '0');
+
+    const store2 = config();
+    await runInSurge('ws', {
+        store: store2,
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong: createQinglongStub({ envs: oldEnvs(), addFails: true })
+    });
+    assert.equal(store2[`jd_wskey_syncing_${PIN}`], '0');
+});
+
+test('凭证包含 & 与 = 时必须 URL 编码', async () => {
+    const qinglong = createQinglongStub();
+    const { requests } = await runInSurge('ws', {
+        store: config(),
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    const tokenReq = requests.find((r) => r.url.includes('/open/auth/token'));
+    assert.match(tokenReq.url, /client_id=id%26with%3Dspecials/);
+    assert.match(tokenReq.url, /client_secret=sec%26ret%3D%2F%2Bx/);
+});
+
+test('值未变化且无重复时不发写请求', async () => {
+    const qinglong = createQinglongStub({ envs: [envRow(7, WSCK_VALUE, 'JD_WSCK')] });
+    const { requests } = await runInSurge('ws', {
+        store: config(),
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.ok(!methodSequence(requests).includes('POST'));
+    assert.ok(!methodSequence(requests).includes('DELETE'));
+});
+
+test('存在重复行时清理多余项，保留精确匹配那条', async () => {
+    const qinglong = createQinglongStub({
+        envs: [envRow(7, WSCK_VALUE, 'JD_WSCK'), envRow(8, WSCK_VALUE, 'JD_WSCK')]
+    });
+    const { requests } = await runInSurge('ws', {
+        store: config(),
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    const dels = requests.filter((r) => r.method === 'DELETE');
+    assert.equal(dels.length, 1);
+    assert.equal(dels[0].body, '[8]');
+});
+
+test('账号隔离：不同 pin 的 JD_WSCK 变量互不干扰', async () => {
+    const qinglong = createQinglongStub({
+        envs: [envRow(7, 'pin=jd_other;wskey=AAJother000000000;', 'JD_WSCK')]
+    });
+    const { requests } = await runInSurge('ws', {
+        store: config(),
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.ok(methodSequence(requests).includes('POST'));
+    assert.ok(!methodSequence(requests).includes('DELETE'), '不得删除其他账号的变量');
+});
+
+test('跳过非京东 App 的请求', async () => {
+    const qinglong = createQinglongStub();
+    const { requests } = await runInSurge('ws', {
+        store: config(),
+        headers: { 'User-Agent': 'Mozilla/5.0 (iPhone)', Cookie: 'pt_pin=jd_testuser;wskey=AAJtest1234567890;' },
+        qinglong
+    });
+
+    assert.equal(requests.length, 0);
+});
+
+test('放行 App 内 H5 的 jdapp; 与新形态 CFNetwork UA', async () => {
+    for (const ua of [JD_UA_CFNETWORK, JD_UA_H5]) {
+        const qinglong = createQinglongStub();
+        const { requests } = await runInSurge('ws', {
+            store: config(),
+            headers: { 'User-Agent': ua, Cookie: 'pt_pin=jd_testuser;wskey=AAJtest1234567890;' },
+            qinglong
+        });
+        assert.ok(requests.length > 0, `UA ${ua.slice(0, 20)} 应被放行`);
+    }
+});
+
+test('跳过 guest 与 fake_ 凭证', async () => {
+    for (const cookie of ['pt_pin=guest;wskey=AAJtest1234567890;', 'pt_pin=jd_testuser;wskey=fake_123456;']) {
+        const qinglong = createQinglongStub();
+        const { requests } = await runInSurge('ws', { store: config(), headers: headers(cookie), qinglong });
+        assert.equal(requests.length, 0);
+    }
+});
+
+test('pin 与 wskey 分两次请求出现时正确配对', async () => {
+    const store = config();
+    // 第一次只有 pin
+    await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_testuser;'),
+        qinglong: createQinglongStub()
+    });
+    // 第二次只有 wskey
+    const qinglong = createQinglongStub();
+    await runInSurge('ws', {
+        store,
+        headers: headers('wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    const add = qinglong.requests.find((r) => r.method === 'POST');
+    assert.ok(add, '配对完成后应当新增变量');
+    assert.equal(JSON.parse(add.body)[0].value, WSCK_VALUE);
+});
+
+test('配对间隔过大时丢弃旧数据，不串号', async () => {
+    const store = config({
+        jd_wskey_temp: JSON.stringify({ pin: 'jd_other', pinTs: Date.now() - 60000, ts: Date.now() - 60000 })
+    });
+    const qinglong = createQinglongStub();
+    const { requests } = await runInSurge('ws', {
+        store,
+        headers: headers('wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.equal(requests.length, 0, '超过 40s 配对的旧 pin 必须丢弃');
+});
+
+test('间隔内且值未变化时跳过同步', async () => {
+    const store = config({
+        [`jd_wskey_cache_${PIN}`]: WSCK_VALUE,
+        [`jd_wskey_last_update_${PIN}`]: String(Date.now())
+    });
+    const qinglong = createQinglongStub();
+    const { requests } = await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.equal(requests.length, 0);
+});
+
+test('值变化可绕过时间间隔', async () => {
+    const store = config({
+        [`jd_wskey_cache_${PIN}`]: OLD_WSCK,
+        [`jd_wskey_last_update_${PIN}`]: String(Date.now())
+    });
+    const qinglong = createQinglongStub();
+    const { requests } = await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.ok(requests.length > 0);
+});
+
+test('bypass 标志绕过间隔并在成功后复位', async () => {
+    const store = config({ jd_bypass_interval_check: 'true' });
+    const qinglong = createQinglongStub();
+    await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.equal(store.jd_bypass_interval_check, 'false');
+});
+
+test('日志与通知中绝不出现明文 wskey', async () => {
+    const qinglong = createQinglongStub({ envs: oldEnvs() });
+    const { logs, notifications } = await runInSurge('ws', {
+        store: config(),
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    const all = logs.join('\n') + JSON.stringify(notifications);
+    assert.ok(!all.includes('AAJtest1234567890'), '明文 wskey 不得出现在日志或通知中');
+});

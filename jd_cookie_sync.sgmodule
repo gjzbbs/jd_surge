@@ -1,5 +1,5 @@
 #!name=JD Cookie Sync to Qinglong
-#!desc=Auto sync JD cookies to Qinglong panel when using JD app
+#!desc=Auto sync JD cookies / wskey to Qinglong panel when using JD app
 #!system=ios
 
 [Script]
@@ -12,5 +12,9 @@
 # timeout 必须大于脚本内 REQUEST_TIMEOUT × 串行请求数，否则内部超时保护永远不会生效
 jd_cookie_sync = type=http-request,pattern=^https?:\/\/api\.m\.jd\.com\/client\.action,requires-body=0,max-size=0,script-path=https://raw.githubusercontent.com/gjzbbs/jd_surge/main/jd_cookie_sync.js,timeout=20
 
+# 拦截京东 App 的 WSKEY 携带请求，提取 pin+wskey 同步为 JD_WSCK
+# sh.jd.com/d?fl= 与 mars.jd.com/log/sdk/v2 会带上 wskey；api.m.jd.com 兜底
+jd_ws_sync = type=http-request,pattern=^https?:\/\/(?:sh\.jd\.com\/d\?fl=|mars\.jd\.com\/log\/sdk\/v2|api\.m\.jd\.com\/client\.action),requires-body=0,max-size=0,script-path=https://raw.githubusercontent.com/gjzbbs/jd_surge/main/jd_ws_sync.js,timeout=20
+
 [MITM]
-hostname = %APPEND% api.m.jd.com
+hostname = %APPEND% api.m.jd.com, sh.jd.com, mars.jd.com
