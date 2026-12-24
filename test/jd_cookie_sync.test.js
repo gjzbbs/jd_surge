@@ -340,3 +340,24 @@ test('日志与通知中绝不出现明文 pt_key', async () => {
     assert.ok(!surfaced.includes('AAJoNEWKEY1234567890'), 'pt_key 属于凭证，不得出现在日志或通知中');
     assert.ok(!surfaced.includes('sec&ret'), 'client_secret 不得泄漏');
 });
+
+test('带 pt_pin 的请求写入共享 pin 缓存供 WSKEY 脚本使用', async () => {
+    const store = config();
+    const qinglong = createQinglongStub({ envs: oldEnvs() });
+    await runInSurge('sync', { store, qinglong });
+
+    const cached = JSON.parse(store.jd_last_pt_pin || '{}');
+    assert.equal(cached.pin, 'testuser', 'api.m.jd.com 的 pt_pin 必须写入共享缓存');
+});
+
+test('无 pt_key 但带 pt_pin 的请求也刷新共享 pin 缓存', async () => {
+    const store = config();
+    await runInSurge('sync', {
+        store,
+        headers: { 'User-Agent': JD_UA, Cookie: 'pt_pin=testuser;' },
+        qinglong: createQinglongStub()
+    });
+
+    const cached = JSON.parse(store.jd_last_pt_pin || '{}');
+    assert.equal(cached.pin, 'testuser');
+});

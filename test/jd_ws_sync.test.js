@@ -274,6 +274,42 @@ test('pin 与 wskey 分两次请求出现时正确配对', async () => {
     assert.equal(JSON.parse(add.body)[0].value, WSCK_VALUE);
 });
 
+test('放行 mars.jd.com 日志上报的 jdmall; UA', async () => {
+    // mars.jd.com/log/sdk/v2 的 UA 是 jdmall;iphone;version/16.2.50;...，带 pt_pin，
+    // 是配对 pin 的主要来源；被 UA 过滤掉会导致 wskey 永远配不上 pin。
+    const store = config();
+    const qinglong = createQinglongStub();
+    const { requests } = await runInSurge('ws', {
+        store,
+        headers: { 'User-Agent': 'jdmall;iphone;version/16.2.50;build/171288;', Cookie: 'pt_pin=jd_testuser;' },
+        qinglong
+    });
+    assert.equal(requests.length, 0, '只有 pin 不发同步请求');
+    const temp = JSON.parse(store.jd_wskey_temp || '{}');
+    assert.equal(temp.pin, 'jd_testuser', 'jdmall; UA 的 pin 必须进入配对缓存');
+});
+
+test('配对成功后保留 pin：后续只带 wskey 的请求可复用该 pin 继续配对', async () => {
+    const store = config();
+    // 1) pin + wskey 同时出现，配对成功
+    await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_testuser;wskey=AAJtest1234567890;'),
+        qinglong: createQinglongStub()
+    });
+    // 2) 只带 wskey 的新值，应能与保留的 pin 配对
+    const qinglong = createQinglongStub();
+    await runInSurge('ws', {
+        store,
+        headers: headers('wskey=AAJsecond0000000000;'),
+        qinglong
+    });
+
+    const add = qinglong.requests.find((r) => r.method === 'POST');
+    assert.ok(add, '第二次仅带 wskey 的请求应复用保留的 pin 完成配对');
+    assert.equal(JSON.parse(add.body)[0].value, 'pin=jd_testuser;wskey=AAJsecond0000000000;');
+});
+
 test('配对间隔过大时丢弃旧数据，不串号', async () => {
     const store = config({
         jd_wskey_temp: JSON.stringify({ pin: 'jd_other', pinTs: Date.now() - 60000, ts: Date.now() - 60000 })
@@ -340,4 +376,36 @@ test('日志与通知中绝不出现明文 wskey', async () => {
 
     const all = logs.join('\n') + JSON.stringify(notifications);
     assert.ok(!all.includes('AAJtest1234567890'), '明文 wskey 不得出现在日志或通知中');
+});
+
+test('只有 wskey 的请求读取共享 pt_pin 缓存完成组合', async () => {
+    // sh.jd.com / im-x.jd.com 的 wskey 请求只带 pin_hash 不带 pt_pin，
+    // pt_pin 由主脚本在 api.m.jd.com 上写入 jd_last_pt_pin。
+    const store = config({
+        jd_last_pt_pin: JSON.stringify({ pin: PIN, ts: Date.now() })
+    });
+    const qinglong = createQinglongStub();
+    await runInSurge('ws', {
+        store,
+        headers: headers('wskey=AAJtest1234567890;pin_hash=1489701844;'),
+        qinglong
+    });
+
+    const add = qinglong.requests.find((r) => r.method === 'POST');
+    assert.ok(add, '应读取共享 pt_pin 与 wskey 组合后同步');
+    assert.equal(JSON.parse(add.body)[0].value, WSCK_VALUE);
+});
+
+test('共享 pt_pin 缓存超过 5 分钟不再使用', async () => {
+    const store = config({
+        jd_last_pt_pin: JSON.stringify({ pin: PIN, ts: Date.now() - 301000 })
+    });
+    const qinglong = createQinglongStub();
+    const { requests } = await runInSurge('ws', {
+        store,
+        headers: headers('wskey=AAJtest1234567890;'),
+        qinglong
+    });
+
+    assert.equal(requests.length, 0);
 });

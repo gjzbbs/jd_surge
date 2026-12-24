@@ -100,11 +100,11 @@
     // ---------- 5. 该脚本在找什么 ----------
     line('');
     line('🔎 脚本的触发条件（改一处就静默失效）：');
-    line('   域名: api.m.jd.com');
-    line('   路径: /client.action?functionId=(getJDUserInfoUnion|queryJDUserInfo|myHomeV2|home|wareBusiness|basicConfig)');
-    line('   UA:   必须以 JD4iPhone 开头');
-    line('   → QX「首页→最近请求」里搜 api.m.jd.com，点开任意一条看 URL 和请求头 User-Agent，');
-    line('     如果 functionId 换了名字或 UA 前缀变了，就需要改 snippet/sgmodule 的正则。');
+    line('   Cookie 脚本: api.m.jd.com/client.action（路径本身，不看 functionId）');
+    line('   WSKEY 脚本:  sh.jd.com/d?fl=、im-x.jd.com/dsp/np、mars.jd.com/log/sdk/v2、api.m.jd.com/client.action');
+    line('   UA:          JD4iPhone / jdapp; / jdmall; 开头');
+    line('   → QX「首页→最近请求」里搜 api.m.jd.com / sh.jd.com / im-x.jd.com，点开看 URL 和 User-Agent，');
+    line('     路径或 UA 前缀变了，就需要改 snippet/sgmodule 的正则。');
     line('   → QX「设置→重写→规则」里找到本规则，点它，能看到最近命中次数；显示 0 就说明规则没命中。');
 
     $notify('JD Cookie 诊断结果', '', R.join('\n'));

@@ -18,10 +18,11 @@ const CONFIG_KEYS = {
 // 青龙环境变量名与值格式：pin=jd_xxxx;wskey=AAJxxxx;
 const ENV_NAME = 'JD_WSCK';
 
-// 京东 App 有两种 User-Agent 前缀：
+// 京东 App 有三种 User-Agent 前缀：
 //   JD4iPhone —— 原生网络栈（JD4iPhone/16.0.0 CFNetwork/...）
 //   jdapp;    —— App 内 H5 / pro.m.jd.com 网页容器
-const JD_APP_UA_RE = /^(?:JD4iPhone|jdapp;)/i;
+//   jdmall;   —— 日志上报通道（mars.jd.com/log/sdk/v2），带 pt_pin，是 pin 的主要来源
+const JD_APP_UA_RE = /^(?:JD4iPhone|jdapp;|jdmall;)/i;
 
 const DEFAULT_UPDATE_INTERVAL = 1800; // 默认30分钟
 const REQUEST_TIMEOUT = 6000;         // 单次请求超时，必须显著小于 sgmodule 的 timeout=20
@@ -31,6 +32,11 @@ const SYNC_LOCK_TTL = 30000;          // 同步锁自动过期时间，需大于
 const WSKEY_TEMP_KEY = 'jd_wskey_temp';
 const WSKEY_TEMP_EXPIRE_TIME = 60000;
 const WSKEY_PAIR_MAX_GAP = 40000;
+
+// pin 与 wskey 分属不同请求：jd_cookie_sync.js 在 api.m.jd.com 上抓到的 pt_pin 写入该共享键，
+// 本脚本在只有 wskey 的请求（sh.jd.com / im-x.jd.com）上读它来组合 JD_WSCK。
+const PIN_CACHE_KEY = 'jd_last_pt_pin';
+const PIN_CACHE_TTL = 300000; // 5 分钟，防止切换账号后拿旧 pin 串号
 
 // ============= 配置管理 =============
 
@@ -104,7 +110,7 @@ function extractWskey(headers) {
     }
 
     const wskeyMatch = cookieHeader.match(/wskey=([^;]+)/);
-    const pinMatch = cookieHeader.match(/(?:pt_pin|pin)=([^;]+)/);
+    const pinMatch = cookieHeader.match(/(?:^|;\s*)(?:pt_pin|pin)=([^;]+)/);
 
     if (!wskeyMatch && !pinMatch) {
         return { valid: false, message: 'wskey or pin not found in cookie' };
@@ -130,6 +136,14 @@ function extractWskey(headers) {
         temp.pin = pin;
         temp.pinTs = now;
         temp.ts = now;
+        setJson(PIN_CACHE_KEY, { pin, ts: now });
+    } else if (!temp.pin) {
+        const cachedPin = getJson(PIN_CACHE_KEY, null);
+        if (cachedPin && cachedPin.pin && now - Number(cachedPin.ts || 0) <= PIN_CACHE_TTL) {
+            temp.pin = cachedPin.pin;
+            temp.pinTs = now;
+            temp.ts = now;
+        }
     }
 
     if (wskeyMatch) {
@@ -164,7 +178,9 @@ function extractWskey(headers) {
     }
 
     const value = `pin=${encodeURIComponent(temp.pin)};wskey=${temp.wskey};`;
-    setJson(WSKEY_TEMP_KEY, {});
+    // 配对成功后保留 pin（只清掉已消费的 wskey）：sh.jd.com 的后续请求只带 wskey 不带 pin，
+    // 40s 内可直接复用同一个 pin 继续配对，不必等下一个带 pin 的请求。
+    setJson(WSKEY_TEMP_KEY, { pin: temp.pin, pinTs: temp.pinTs, ts: now });
     return { valid: true, value, pin: temp.pin, wskey: temp.wskey };
 }
 

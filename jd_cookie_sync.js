@@ -70,6 +70,25 @@ function validateConfig(config) {
 
 // ============= Cookie 提取与验证 =============
 
+// JD_WSCK 的值需要 pin + wskey 组合，而 sh.jd.com / im-x.jd.com 的 wskey 请求不带 pt_pin。
+// 主脚本跑在 api.m.jd.com/client.action 上，几乎每个请求都带 pt_pin，写入共享键供 jd_ws_sync.js 读取。
+const PIN_CACHE_KEY = 'jd_last_pt_pin';
+
+function rememberPtPin(headers) {
+    const cookieHeader = headers['Cookie'] || headers['cookie'];
+    if (!cookieHeader) return;
+    const match = cookieHeader.match(/(?:^|;\s*)pt_pin=([^;]+)/);
+    if (!match) return;
+    let pin;
+    try {
+        pin = decodeURIComponent(match[1]);
+    } catch (error) {
+        return;
+    }
+    if (!pin || pin.toLowerCase() === 'guest') return;
+    $.setval(JSON.stringify({ pin, ts: Date.now() }), PIN_CACHE_KEY);
+}
+
 /**
  * 从请求头提取并验证 Cookie
  */
@@ -545,6 +564,9 @@ async function syncToQinglong(cookie, ptPin) {
             $.done({});
             return;
         }
+
+        // 无论是否带 pt_key，只要带 pt_pin 就刷新共享 pin 缓存
+        rememberPtPin(headers);
 
         // 提取并验证 Cookie
         const cookieResult = extractCookie(headers);

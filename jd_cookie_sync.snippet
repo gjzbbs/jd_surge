@@ -2,7 +2,7 @@
 ; 自动抓取京东 Cookie / WSKEY 并同步到青龙面板
 ; https://github.com/gjzbbs/jd_surge
 
-hostname = api.m.jd.com, sh.jd.com, mars.jd.com
+hostname = api.m.jd.com, sh.jd.com, mars.jd.com, im-x.jd.com
 
 ; 京东 2026-09 起把 functionId 从 URL query 挪进了 POST 请求体，
 ; URL 现在只剩 /client.action?（空 query）。所以不能再靠 functionId 白名单匹配，
@@ -10,6 +10,7 @@ hostname = api.m.jd.com, sh.jd.com, mars.jd.com
 ; 由脚本内部用 User-Agent + Cookie 做二次过滤。
 ^https?:\/\/api\.m\.jd\.com\/client\.action url script-request-header https://raw.githubusercontent.com/gjzbbs/jd_surge/main/jd_cookie_sync.js
 
-; WSKEY 抓取：sh.jd.com/d?fl= 与 mars.jd.com/log/sdk/v2 携带 wskey，
-; api.m.jd.com 兜底。pin/wskey 分请求出现时脚本内部短时配对。
-^https?:\/\/(?:sh\.jd\.com\/d\?fl=|mars\.jd\.com\/log\/sdk\/v2|api\.m\.jd\.com\/client\.action) url script-request-header https://raw.githubusercontent.com/gjzbbs/jd_surge/main/jd_ws_sync.js
+; WSKEY 抓取：sh.jd.com/d?fl= 与 im-x.jd.com/dsp/np 携带 wskey，
+; mars.jd.com/log/sdk/v2 携带 pt_pin（UA 以 jdmall; 开头），api.m.jd.com 兜底。
+; pin/wskey 分请求出现时脚本内部短时配对。
+^https?:\/\/(?:sh\.jd\.com\/d\?fl=|mars\.jd\.com\/log\/sdk\/v2|im-x\.jd\.com\/dsp\/np|api\.m\.jd\.com\/client\.action) url script-request-header https://raw.githubusercontent.com/gjzbbs/jd_surge/main/jd_ws_sync.js

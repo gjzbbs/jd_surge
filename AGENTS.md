@@ -51,9 +51,9 @@ Scripts are standalone: **no imports, no modules, no bundler**. Each file ends w
 
 **Trigger regex lives in two files.** `jd_cookie_sync.sgmodule` and `jd_cookie_sync.snippet` each hardcode the cookie regex
 `^https?:\/\/api\.m\.jd\.com\/client\.action` and the WSKEY regex
-`^https?:\/\/(?:sh\.jd\.com\/d\?fl=|mars\.jd\.com\/log\/sdk\/v2|api\.m\.jd\.com\/client\.action)`. Change one → change the other.
+`^https?:\/\/(?:sh\.jd\.com\/d\?fl=|mars\.jd\.com\/log\/sdk\/v2|im-x\.jd\.com\/dsp\/np|api\.m\.jd\.com\/client\.action)`. Change one → change the other.
 
-**WSKEY env name is `JD_WSCK`, format `pin=jd_xxxx;wskey=AAJxxxx;`.** Not `JD_COOKIE`, not `pt_pin=` — the script writes `pin=` and keeps the trailing `;`. Identity is parsed from `pin=` or `pt_pin=` (`extractPinFromEnv`). Cache keys are `jd_wskey_cache_{pin}`, `jd_wskey_last_update_{pin}`, `jd_wskey_syncing_{pin}`; the pair cache is `jd_wskey_temp` (JSON, window 40 s, expire 60 s).
+**WSKEY env name is `JD_WSCK`, format `pin=jd_xxxx;wskey=AAJxxxx;`.** Not `JD_COOKIE`, not `pt_pin=` — the script writes `pin=` and keeps the trailing `;`. Identity is parsed from `pin=` or `pt_pin=` (`extractPinFromEnv`). Cache keys are `jd_wskey_cache_{pin}`, `jd_wskey_last_update_{pin}`, `jd_wskey_syncing_{pin}`; the pair cache is `jd_wskey_temp` (JSON, window 40 s, expire 60 s); `jd_last_pt_pin` (JSON `{pin,ts}`, TTL 5 min) is written by `jd_cookie_sync.js` on every `api.m.jd.com` request and read by `jd_ws_sync.js` when a wskey request carries no `pt_pin` (sh.jd.com / im-x.jd.com only have `pin_hash`).
 
 Do **not** put a `functionId=` allowlist back into that regex. JD moved `functionId` out of the URL query string and into the POST request body before 2026-09; the URL is now bare `/client.action?`. With a functionId allowlist the rule matched **zero** requests, and QX/Surge report no error for that — it just looks like "nothing is being captured". That silent failure is issue #6. The script now does its own filtering on `User-Agent` + `Cookie` instead. Tests `触发正则不依赖 URL 里的 functionId` and `触发正则能匹配 2026-09 抓包里的真实 URL 形态` enforce this.
 

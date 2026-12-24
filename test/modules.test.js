@@ -78,6 +78,20 @@ test('sgmodule 声明了 MITM hostname', () => {
     assert.match(readSource('sgmodule'), /\[MITM\][\s\S]*hostname\s*=\s*%APPEND%\s*api\.m\.jd\.com/);
 });
 
+test('MITM hostname 覆盖 im-x.jd.com（im-x.jd.com/dsp/np 携带 wskey）', () => {
+    for (const key of ['sgmodule', 'snippet']) {
+        assert.match(readSource(key), /hostname\s*=\s*(?:%APPEND%\s*)?[^\n]*im-x\.jd\.com/, `${key} 缺 im-x.jd.com`);
+    }
+});
+
+test('WSKEY 正则覆盖 im-x.jd.com/dsp/np', () => {
+    for (const key of ['sgmodule', 'snippet']) {
+        const src = readSource(key);
+        const line = src.split('\n').find((l) => l.includes('jd_ws_sync.js'));
+        assert.ok(line && line.includes('im-x\\.jd\\.com\\/dsp\\/np'), `${key} 的 WSKEY 正则没覆盖 im-x.jd.com/dsp/np`);
+    }
+});
+
 test('sgmodule 使用 requires-body=0（脚本只读请求头）', () => {
     assert.match(readSource('sgmodule'), /requires-body=0/);
 });

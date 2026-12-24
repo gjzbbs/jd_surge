@@ -128,12 +128,13 @@ $done()
 
 ### 4. 获取 WSKEY（JD_WSCK）
 
-模块已内置 `jd_ws_sync.js`，打开京东 APP 后自动从 `sh.jd.com`、`mars.jd.com`、`api.m.jd.com` 的请求头中提取 `pin` 与 `wskey`，同步为青龙环境变量 `JD_WSCK`，值格式固定为：
+模块已内置 `jd_ws_sync.js`，打开京东 APP 后自动从 `sh.jd.com`、`im-x.jd.com`、`mars.jd.com`、`api.m.jd.com` 的请求头中提取 `pin` 与 `wskey`，同步为青龙环境变量 `JD_WSCK`，值格式固定为：
 
 ```
 pin=jd_xxxx;wskey=AAJxxxx;
 ```
 
+- `sh.jd.com` / `im-x.jd.com` 的 wskey 请求只带 `pin_hash` 不带 `pt_pin`；主脚本在 `api.m.jd.com/client.action` 上把 `pt_pin` 写入共享键 `jd_last_pt_pin`（5 分钟有效），WSKEY 脚本在只有 wskey 的请求上读它组合
 - `pin` 与 `wskey` 分两次请求出现时，脚本用 `jd_wskey_temp` 短时缓存配对（窗口 40s，过期 60s），间隔过大丢弃旧数据防串号
 - 所有账号共用变量名 `JD_WSCK`，按 `pin` 区分账号；`pin` 同时兼容 `pt_pin=` 历史格式
 - 同步顺序与 Cookie 相同：先新增后删除，脚本中途被杀不会导致账号无变量可用
@@ -266,4 +267,3 @@ MIT License
 ---
 
 如有问题或建议，欢迎提交 Issue 或 Pull Request。
-
