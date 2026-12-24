@@ -38,6 +38,17 @@ const WSKEY_PAIR_MAX_GAP = 40000;
 const PIN_CACHE_KEY = 'jd_last_pt_pin';
 const PIN_CACHE_TTL = 300000; // 5 分钟，防止切换账号后拿旧 pin 串号
 
+// JD 的 pin_hash = Java String.hashCode(pt_pin.toLowerCase()) 的 32 位无符号十进制。
+// 抓包实测：pt_pin=jd_wPejweNafKmx → pin_hash=1489701844。用来校验本次 wskey 与 pin 是否同一账号。
+function pinHash(pin) {
+    const s = String(pin).toLowerCase();
+    let h = 0;
+    for (let i = 0; i < s.length; i++) {
+        h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
+    }
+    return String(h >>> 0);
+}
+
 // ============= 配置管理 =============
 
 /**
@@ -111,6 +122,7 @@ function extractWskey(headers) {
 
     const wskeyMatch = cookieHeader.match(/wskey=([^;]+)/);
     const pinMatch = cookieHeader.match(/(?:^|;\s*)(?:pt_pin|pin)=([^;]+)/);
+    const pinHashMatch = cookieHeader.match(/(?:^|;\s*)pin_hash=([^;]+)/);
 
     if (!wskeyMatch && !pinMatch) {
         return { valid: false, message: 'wskey or pin not found in cookie' };
@@ -157,6 +169,13 @@ function extractWskey(headers) {
     }
 
     setJson(WSKEY_TEMP_KEY, temp);
+
+    if (temp.pin && temp.wskey && pinHashMatch && pinHash(temp.pin) !== pinHashMatch[1]) {
+        $.log('⚠️ pin_hash 与 pin 不一致，丢弃本次配对防串号');
+        temp = { ts: now };
+        setJson(WSKEY_TEMP_KEY, temp);
+        return { valid: false, message: 'pin_hash mismatch' };
+    }
 
     if (!temp.pin || !temp.wskey) {
         return { valid: false, message: 'WSKEY or pin incomplete' };

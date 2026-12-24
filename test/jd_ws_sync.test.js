@@ -387,7 +387,7 @@ test('只有 wskey 的请求读取共享 pt_pin 缓存完成组合', async () =>
     const qinglong = createQinglongStub();
     await runInSurge('ws', {
         store,
-        headers: headers('wskey=AAJtest1234567890;pin_hash=1489701844;'),
+        headers: headers('wskey=AAJtest1234567890;pin_hash=3564895426;'),
         qinglong
     });
 
@@ -408,4 +408,51 @@ test('共享 pt_pin 缓存超过 5 分钟不再使用', async () => {
     });
 
     assert.equal(requests.length, 0);
+});
+
+test('pin_hash 与 pin 一致时正常配对', async () => {
+    // pin_hash = Java String.hashCode(pt_pin.toLowerCase())：jd_testuser -> 3564895426
+    const store = config({
+        jd_last_pt_pin: JSON.stringify({ pin: PIN, ts: Date.now() })
+    });
+    const qinglong = createQinglongStub();
+    await runInSurge('ws', {
+        store,
+        headers: headers('wskey=AAJtest1234567890;pin_hash=3564895426;'),
+        qinglong
+    });
+
+    const add = qinglong.requests.find((r) => r.method === 'POST');
+    assert.ok(add);
+    assert.equal(JSON.parse(add.body)[0].value, WSCK_VALUE);
+});
+
+test('pin_hash 与 pin 不一致时拒绝配对（切号防串号）', async () => {
+    // 缓存里是旧号 jd_testuser 的 pin，本次 wskey 的 pin_hash 属于新号 jd_other(1436195787)
+    const store = config({
+        jd_last_pt_pin: JSON.stringify({ pin: PIN, ts: Date.now() })
+    });
+    const qinglong = createQinglongStub();
+    const { requests } = await runInSurge('ws', {
+        store,
+        headers: headers('wskey=AAJtest1234567890;pin_hash=1436195787;'),
+        qinglong
+    });
+
+    assert.equal(requests.length, 0, 'pin_hash 不匹配时不得把 wskey 配给旧 pin');
+});
+
+test('切号后旧号的 stale wskey 不会配给新号 pin', async () => {
+    // 已切到新号 jd_other：缓存 pin=jd_other；旧号请求带着 jd_testuser 的 pin_hash 到达
+    const store = config({
+        jd_last_pt_pin: JSON.stringify({ pin: 'jd_other', ts: Date.now() })
+    });
+    const qinglong = createQinglongStub();
+    const { requests } = await runInSurge('ws', {
+        store,
+        headers: headers('wskey=AAJtest1234567890;pin_hash=3564895426;'),
+        qinglong
+    });
+
+    assert.equal(requests.length, 0, '旧号 wskey 与新号 pin 不得配对');
 });
