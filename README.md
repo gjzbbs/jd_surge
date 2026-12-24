@@ -135,7 +135,7 @@ pin=jd_xxxx;wskey=AAJxxxx;
 ```
 
 - `sh.jd.com` / `im-x.jd.com` 的 wskey 请求只带 `pin_hash` 不带 `pt_pin`；主脚本在 `api.m.jd.com/client.action` 上把 `pt_pin` 写入共享键 `jd_last_pt_pin`（5 分钟有效），WSKEY 脚本在只有 wskey 的请求上读它组合
-- `pin_hash = Java String.hashCode(pt_pin.toLowerCase())`（实测 `jd_wPejweNafKmx` → `1489701844`），配对前校验 `pin_hash` 与 `pin` 是否同一账号，切号或旧号残留请求直接丢弃不配对
+- `pin_hash = Java String.hashCode(pt_pin.toLowerCase())`（实测 `jd_wPejweNafKmx` → `1489701844`），配对前校验 `pin_hash` 与 `pin` 是否同一账号；切号时丢弃旧 pin 但保留 wskey，等新号的 pin 到达后自动配对
 - `pin` 与 `wskey` 分两次请求出现时，脚本用 `jd_wskey_temp` 短时缓存配对（窗口 40s，过期 60s），间隔过大丢弃旧数据防串号
 - 所有账号共用变量名 `JD_WSCK`，按 `pin` 区分账号；`pin` 同时兼容 `pt_pin=` 历史格式
 - 同步顺序与 Cookie 相同：先新增后删除，脚本中途被杀不会导致账号无变量可用

@@ -143,7 +143,12 @@ function extractWskey(headers) {
         }
         if (temp.pin && temp.pin !== pin) {
             $.log(`🔄 检测到账号切换: ${temp.pin} -> ${pin}`);
-            temp = {};
+            // 手里的 wskey 若与切号后的新 pin 同 hash，则保留，否则清空
+            if (temp.wskey && temp.pinHash && pinHash(pin) === temp.pinHash) {
+                temp = { wskey: temp.wskey, wskeyTs: temp.wskeyTs, pinHash: temp.pinHash };
+            } else {
+                temp = {};
+            }
         }
         temp.pin = pin;
         temp.pinTs = now;
@@ -168,13 +173,28 @@ function extractWskey(headers) {
         temp.ts = now;
     }
 
+    if (pinHashMatch) {
+        temp.pinHash = pinHashMatch[1];
+    }
+
     setJson(WSKEY_TEMP_KEY, temp);
 
     if (temp.pin && temp.wskey && pinHashMatch && pinHash(temp.pin) !== pinHashMatch[1]) {
-        $.log('⚠️ pin_hash 与 pin 不一致，丢弃本次配对防串号');
-        temp = { ts: now };
-        setJson(WSKEY_TEMP_KEY, temp);
-        return { valid: false, message: 'pin_hash mismatch' };
+        // temp.pin 与这次 wskey 的 pin_hash 不一致：先看共享缓存里有没有 hash 对得上的 pin
+        const cachedPin = getJson(PIN_CACHE_KEY, null);
+        if (cachedPin && cachedPin.pin && pinHash(cachedPin.pin) === pinHashMatch[1]) {
+            temp.pin = cachedPin.pin;
+            temp.pinTs = now;
+            temp.ts = now;
+        } else {
+            // 丢弃不匹配的 pin，保留 wskey + pinHash，等匹配的 pin 请求到达后再配对
+            $.log('⚠️ pin_hash 与 pin 不一致，丢弃 pin 保留 wskey 等待匹配的 pin');
+            delete temp.pin;
+            delete temp.pinTs;
+            temp.ts = now;
+            setJson(WSKEY_TEMP_KEY, temp);
+            return { valid: false, message: 'pin_hash mismatch, waiting for matching pin' };
+        }
     }
 
     if (!temp.pin || !temp.wskey) {
@@ -199,7 +219,7 @@ function extractWskey(headers) {
     const value = `pin=${encodeURIComponent(temp.pin)};wskey=${temp.wskey};`;
     // 配对成功后保留 pin（只清掉已消费的 wskey）：sh.jd.com 的后续请求只带 wskey 不带 pin，
     // 40s 内可直接复用同一个 pin 继续配对，不必等下一个带 pin 的请求。
-    setJson(WSKEY_TEMP_KEY, { pin: temp.pin, pinTs: temp.pinTs, ts: now });
+    setJson(WSKEY_TEMP_KEY, { pin: temp.pin, pinTs: temp.pinTs, pinHash: temp.pinHash, ts: now });
     return { valid: true, value, pin: temp.pin, wskey: temp.wskey };
 }
 

@@ -456,3 +456,46 @@ test('切号后旧号的 stale wskey 不会配给新号 pin', async () => {
 
     assert.equal(requests.length, 0, '旧号 wskey 与新号 pin 不得配对');
 });
+
+test('切号后 wskey 先到：pin 不匹配时保留 wskey，新 pin 到达后配对成功', async () => {
+    // 旧号 jd_testuser 的 pin 还在 temp 里，新号 jd_other 的 wskey 先到（pin_hash=1436195787）
+    const store = config({
+        jd_wskey_temp: JSON.stringify({ pin: PIN, pinTs: Date.now(), ts: Date.now() }),
+        jd_last_pt_pin: JSON.stringify({ pin: PIN, ts: Date.now() })
+    });
+    const q1 = createQinglongStub();
+    await runInSurge('ws', {
+        store,
+        headers: headers('wskey=AAJnew0000000000000;pin_hash=1436195787;'),
+        qinglong: q1
+    });
+    assert.equal(q1.requests.length, 0, '旧 pin 与新号 wskey 不匹配，不得同步');
+
+    // 新号 pin 到达 → 应与保留的 wskey 配对
+    const q2 = createQinglongStub();
+    await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_other;'),
+        qinglong: q2
+    });
+    const add = q2.requests.find((r) => r.method === 'POST');
+    assert.ok(add, '新 pin 到达后应与保留的 wskey 配对');
+    assert.equal(JSON.parse(add.body)[0].value, 'pin=jd_other;wskey=AAJnew0000000000000;');
+});
+
+test('切号后 pin_hash 与共享缓存里的新 pin 对得上：直接用缓存 pin 配对', async () => {
+    // temp 里是旧 pin，但共享缓存已由主脚本写成新号 jd_other
+    const store = config({
+        jd_wskey_temp: JSON.stringify({ pin: PIN, pinTs: Date.now(), ts: Date.now() }),
+        jd_last_pt_pin: JSON.stringify({ pin: 'jd_other', ts: Date.now() })
+    });
+    const qinglong = createQinglongStub();
+    await runInSurge('ws', {
+        store,
+        headers: headers('wskey=AAJnew0000000000000;pin_hash=1436195787;'),
+        qinglong
+    });
+    const add = qinglong.requests.find((r) => r.method === 'POST');
+    assert.ok(add);
+    assert.equal(JSON.parse(add.body)[0].value, 'pin=jd_other;wskey=AAJnew0000000000000;');
+});
