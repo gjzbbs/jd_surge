@@ -5,5 +5,5 @@
 hostname = cn.bing.com, www.bing.com, rewards.bing.com
 
 ; 浏览器登录 cn.bing.com → 点【查看仪表板】跳 rewards.bing.com → 两侧各触发一次即可。
-; 两侧 _U 一致且 Cookie 同时带 tifacfaatcs 与 .MSA.Auth 时合并同步。
+; 抓到含 .MSA.Auth 的 Cookie 即同步；两侧同账号（.MSA.Auth 哈希一致）时合并补齐字段。
 ^https?:\/\/(?:cn\.bing\.com|www\.bing\.com|rewards\.bing\.com)\/ url script-request-header https://raw.githubusercontent.com/gjzbbs/jd_surge/main/bing_cookie_sync.js

@@ -2,9 +2,9 @@
  * bing_cookie_sync.js 回归测试
  *
  * 锁定不变量：
- *   1. 两侧抓包（cn.bing.com / rewards.bing.com）_U 一致才合并同步
- *   2. Cookie 必须同时含 tifacfaatcs 与 .MSA.Auth
- *   3. 环境变量名 bing_ck_1、bing_ck_2 ... 按 _U 稳定匹配，先加后删
+ *   1. 单侧含 .MSA.Auth 即可同步；两侧同账号（authId 或 _U 相等）时合并补充字段
+ *   2. Cookie 必须含 .MSA.Auth（tifacfaatcs 不是必需字段，Bing App 流量没有）
+ *   3. 环境变量名 bing_ck_1、bing_ck_2 ... 按账号（.MSA.Auth 哈希 / _U）稳定匹配，先加后删
  *   4. 匿名/不完整 Cookie 不得覆盖已抓到的登录态
  */
 
@@ -27,12 +27,17 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const UID = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6';
 const UID_OTHER = 'ffffffff111122223333444455556666';
 
+const AUTH = 'QUJDREVGR0hJSktMTU5P';
+const AUTH_ID = '28404aa8'; // FNV-1a(AUTH)，账号主键
+const AUTH_OTHER = 'WFlaMTIzNDU2';
+const AUTH_OTHER_ID = '3ce657a4';
+
 // cn.bing.com 一侧带 tifacfaatcs，rewards 一侧带 .MSA.Auth，合并后两者齐全
 const CN_COOKIE = `_U=${UID}; MUID=1A2B3C4D5E6F; tifacfaatcs=AAA111; _EDGE_S=mkt=zh-cn; SRCHD=AF=NOFORM`;
-const REWARDS_COOKIE = `_U=${UID}; MUID=1A2B3C4D5E6F; .MSA.Auth=QUJDREVGR0hJSktMTU5P; SRCHUID=XYZ999; _SS=SID=ABC`;
+const REWARDS_COOKIE = `_U=${UID}; MUID=1A2B3C4D5E6F; .MSA.Auth=${AUTH}; SRCHUID=XYZ999; _SS=SID=ABC`;
 
 const CN_COOKIE_OTHER = `_U=${UID_OTHER}; MUID=999; tifacfaatcs=BBB222; _EDGE_S=mkt=zh-cn`;
-const REWARDS_COOKIE_OTHER = `_U=${UID_OTHER}; MUID=999; .MSA.Auth=WFlaMTIzNDU2; SRCHUID=QQQ`;
+const REWARDS_COOKIE_OTHER = `_U=${UID_OTHER}; MUID=999; .MSA.Auth=${AUTH_OTHER}; SRCHUID=QQQ`;
 
 function config(extra = {}) {
     return { ...FULL_CONFIG, ...extra };
@@ -78,23 +83,53 @@ test('两侧同账号抓包：合并 Cookie 并新增 bing_ck_1', async () => {
     assert.ok(payload[0].value.includes('_U=' + UID), '合并值必须保留 _U');
 });
 
-test('两侧 _U 不一致：不同步，并丢弃较旧一侧', async () => {
+test('两侧 _U 不一致：丢弃较旧一侧，较新一侧（含 .MSA.Auth）照常同步', async () => {
     const store = config();
     const qinglong = createQinglongStub({ envs: [] });
 
     await captureCn(store, qinglong, CN_COOKIE);
     const { requests } = await captureRewards(store, qinglong, REWARDS_COOKIE_OTHER);
 
-    assert.equal(requests.length, 0, '账号不一致时不得同步');
     assert.equal(store.bing_ck_site_cn, '', '较旧的 cn 侧应当被作废');
+    const add = requests.find((r) => r.method === 'POST');
+    assert.ok(add, '较新一侧带 .MSA.Auth，应当同步');
+    const payload = JSON.parse(add.body);
+    assert.ok(payload[0].value.includes(`.MSA.Auth=${AUTH_OTHER}`), '写入的必须是较新账号的 Cookie');
+    assert.ok(!payload[0].value.includes('tifacfaatcs=AAA111'), '不得把旧账号字段混进来');
 });
 
-test('只有一侧带必需字段：合并后缺 .MSA.Auth 则不同步', async () => {
+test('Bing App 双 _U 同 .MSA.Auth：两侧合并并同步', async () => {
     const store = config();
     const qinglong = createQinglongStub({ envs: [] });
 
-    // 两侧都只有 tifacfaatcs，没有 .MSA.Auth
-    await captureCn(store, qinglong, CN_COOKIE);
+    await captureCn(store, qinglong, `_U=1MSpnb1lB2Fnao; MUID=1A2B3C4D5E6F; .MSA.Auth=${AUTH}; SRCHD=AF=NOFORM`);
+    const { requests } = await captureRewards(store, qinglong, `_U=1ldVq8lqucNs3N; MUID=1A2B3C4D5E6F; .MSA.Auth=${AUTH}; SRCHUID=XYZ999`);
+    const posts = requests.filter((r) => r.method === 'POST');
+    assert.ok(posts.length >= 1, '同 .MSA.Auth 应判为同一账号并同步');
+    const add = posts[posts.length - 1];
+    const payload = JSON.parse(add.body);
+    assert.equal(payload[0].name, 'bing_ck_1');
+    assert.ok(payload[0].value.includes('SRCHD=AF=NOFORM'), 'cn 侧字段应保留');
+    assert.ok(payload[0].value.includes('SRCHUID=XYZ999'), 'rewards 侧字段应保留');
+});
+
+test('单侧 .MSA.Auth（无 tifacfaatcs）也同步', async () => {
+    const store = config();
+    const qinglong = createQinglongStub({ envs: [] });
+
+    const { requests } = await captureRewards(store, qinglong);
+    const add = requests.find((r) => r.method === 'POST');
+    assert.ok(add, '只带 .MSA.Auth 的 App 流量必须能同步');
+    const payload = JSON.parse(add.body);
+    assert.equal(payload[0].name, 'bing_ck_1');
+    assert.ok(payload[0].value.includes(`.MSA.Auth=${AUTH}`));
+});
+
+test('两侧都没有 .MSA.Auth：不同步', async () => {
+    const store = config();
+    const qinglong = createQinglongStub({ envs: [] });
+
+    await captureCn(store, qinglong, `_U=${UID}; MUID=1A2B3C4D5E6F; tifacfaatcs=AAA111`);
     const { requests } = await captureRewards(store, qinglong, `_U=${UID}; MUID=1A2B3C4D5E6F; tifacfaatcs=AAA111`);
 
     assert.equal(requests.length, 0, '缺 .MSA.Auth 的 Cookie 不能同步');
@@ -149,7 +184,7 @@ test('新增失败时保留旧变量，不写缓存', async () => {
 
     assert.ok(!methodSequence(requests).includes('DELETE'), '新增失败后不得删除旧变量');
     assert.ok(notifications.some((n) => n.subtitle.includes('同步失败')), '失败应当通知用户');
-    assert.equal(store[`bing_ck_cache_${UID}`], undefined, '同步失败不得写缓存');
+    assert.equal(store[`bing_ck_cache_${AUTH_ID}`], undefined, '同步失败不得写缓存');
 });
 
 test('新账号避开已占用序号：已有 bing_ck_1 时新增为 bing_ck_2', async () => {
@@ -181,38 +216,34 @@ test('同账号同值：无任何写操作，也不打扰用户', async () => {
 });
 
 test('同步锁：已被占用时跳过全部请求', async () => {
-    const store = config({ [`bing_ck_syncing_${UID}`]: String(Date.now()) });
+    const store = config({ [`bing_ck_syncing_${AUTH_ID}`]: String(Date.now()) });
     const qinglong = createQinglongStub({ envs: [] });
 
-    await captureCn(store, qinglong);
-    const { requests } = await captureRewards(store, qinglong);
+    await captureRewards(store, qinglong);
 
-    assert.equal(requests.length, 0, '并发触发必须在拿锁阶段退出');
+    assert.equal(qinglong.requests.length, 0, '并发触发必须在拿锁阶段退出');
 });
 
 test('同步成功后释放锁并写缓存', async () => {
     const store = config();
     const qinglong = createQinglongStub({ envs: [] });
 
-    await captureCn(store, qinglong);
     await captureRewards(store, qinglong);
 
-    assert.equal(store[`bing_ck_syncing_${UID}`], '0', '锁必须释放');
-    assert.ok(store[`bing_ck_cache_${UID}`], '成功应写缓存');
-    assert.ok(Number(store[`bing_ck_last_update_${UID}`]) > 0, '成功应记录时间戳');
+    assert.equal(store[`bing_ck_syncing_${AUTH_ID}`], '0', '锁必须释放');
+    assert.ok(store[`bing_ck_cache_${AUTH_ID}`], '成功应写缓存');
+    assert.ok(Number(store[`bing_ck_last_update_${AUTH_ID}`]) > 0, '成功应记录时间戳');
 });
 
 test('时间间隔内重复抓包：不发任何请求', async () => {
     const store = config();
     const qinglong = createQinglongStub({ envs: [] });
 
-    await captureCn(store, qinglong);
     await captureRewards(store, qinglong);
     const firstCount = qinglong.requests.length;
     assert.ok(firstCount > 0, '首次应当同步');
 
     // 同一份 Cookie 再次触发
-    await captureCn(store, qinglong);
     await captureRewards(store, qinglong);
     assert.equal(qinglong.requests.length, firstCount, '间隔内同值不得再发请求');
 });
@@ -221,7 +252,6 @@ test('绕过标志 bing_bypass_interval_check=true 时强制同步', async () =>
     const store = config({ bing_bypass_interval_check: 'true' });
     const qinglong = createQinglongStub({ envs: [] });
 
-    await captureCn(store, qinglong);
     const { requests } = await captureRewards(store, qinglong);
 
     assert.ok(requests.length > 0, '绕过标志应触发同步');

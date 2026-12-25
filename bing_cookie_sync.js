@@ -3,11 +3,11 @@
  * 自动抓取必应 / Microsoft Rewards Cookie 并同步到青龙面板（bing_ck_1、bing_ck_2 ...）
  *
  * 抓取流程：
- *   1. 浏览器登录 https://cn.bing.com/
+ *   1. 浏览器登录 https://cn.bing.com/（或直接打开 Bing App / rewards.bing.com）
  *   2. 点右侧【查看仪表板】跳转到 https://rewards.bing.com/
- *   3. 脚本比对两侧 _U 确认是同一个账号，合并 Cookie 后同步
+ *   3. 抓到的 Cookie 含 .MSA.Auth 即可同步（单侧即可，另一侧只做补充合并）
  *
- * Cookie 必须同时包含 tifacfaatcs 与 .MSA.Auth，缺一个 rewards 脚本都判无效。
+ * 必需字段只有 .MSA.Auth（Bing App 流量不带 tifacfaatcs，rewards v2.5 也不校验它）。
  */
 
 const $ = new Env('Bing Cookie Sync');
@@ -26,7 +26,7 @@ const CONFIG_KEYS = {
 const ENV_PREFIX = 'bing_ck_';
 const ENV_MAX_INDEX = 50;
 
-// rewards 脚本的 Cookie 校验字段
+// 必需字段：.MSA.Auth（登录态认证）。tifacfaatcs 只在浏览器侧出现，Bing App 流量没有，不能当门槛
 const REQUIRED_MARK = 'tifacfaatcs';
 const AUTH_FIELD = '.MSA.Auth';
 
@@ -146,11 +146,32 @@ function mergeCookies(base, override) {
 }
 
 /**
- * rewards 脚本的校验规则：tifacfaatcs 与 .MSA.Auth 缺一不可
+ * Bing App 原生请求与 WebView 请求的 _U 不一致（同一个 .MSA.Auth），
+ * 所以账号主键用 .MSA.Auth 的短哈希，_U 只做展示与兜底匹配。
+ */
+function hashAuth(value) {
+    let h = 0x811c9dc5;
+    const s = String(value || '');
+    for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h.toString(16).padStart(8, '0');
+}
+
+function authIdFromMap(map) {
+    return map[AUTH_FIELD] ? hashAuth(map[AUTH_FIELD]) : null;
+}
+
+function authIdOfValue(value) {
+    return authIdFromMap(parseCookies(value));
+}
+
+/**
+ * rewards 脚本的校验规则：只要求 .MSA.Auth（tifacfaatcs 不是必需字段）
  */
 function validateCookieMap(map) {
     const missing = [];
-    if (!map[REQUIRED_MARK]) missing.push(REQUIRED_MARK);
     if (!map[AUTH_FIELD]) missing.push(AUTH_FIELD);
     return { valid: missing.length === 0, missing };
 }
@@ -205,64 +226,76 @@ function recordCapture(site, headers) {
     if (!map[REQUIRED_MARK] && !map[AUTH_FIELD]) return null;
 
     const identity = identityFromMap(map);
-    if (!identity) {
-        $.log('⚠️ Cookie 里没有 _U / MUID，无法识别账号，跳过');
+    const authId = authIdFromMap(map);
+    if (!identity && !authId) {
+        $.log('⚠️ Cookie 里没有 _U / MUID / .MSA.Auth，无法识别账号，跳过');
         return null;
     }
 
     const record = {
         cookie: serializeCookies(map),
-        uid: identity.value,
-        uidField: identity.field,
+        uid: identity ? identity.value : '',
+        uidField: identity ? identity.field : '',
+        authId: authId || '',
         ts: Date.now()
     };
 
     setJson(site === 'rewards' ? SITE_REWARDS_KEY : SITE_CN_KEY, record);
-    $.log(`🔄 已抓取 [${site === 'rewards' ? 'rewards.bing.com' : 'cn.bing.com'}] uid=${maskUid(record.uid)}`);
+    $.log(`🔄 已抓取 [${site === 'rewards' ? 'rewards.bing.com' : 'www/cn.bing.com'}] uid=${maskUid(record.uid || authId || '?')}${authId ? '' : ' (仅 tifacfaatcs)'}`);
     return record;
 }
 
+/** 两侧是否同一账号：有 .MSA.Auth 时按 authId 比，否则按 _U 等 uid 比 */
+function sameAccount(a, b) {
+    if (a.authId && b.authId) return a.authId === b.authId;
+    if (a.uid && b.uid) return a.uid === b.uid;
+    return false;
+}
+
 /**
- * 两侧都抓到且属于同一账号时，合并出一份完整 Cookie。
- * 合并顺序：rewards 一侧覆盖 cn 一侧（同名字段以 rewards 为准）。
+ * 单侧带 .MSA.Auth 即可同步；两侧都抓到且同一账号时合并（rewards 覆盖 cn）。
+ * _U 在 Bing App 原生请求与 WebView 请求里不同，所以账号按 authId 认。
  */
 function buildPair(now) {
-    const cn = getJson(SITE_CN_KEY, null);
-    const rw = getJson(SITE_REWARDS_KEY, null);
+    let cn = getJson(SITE_CN_KEY, null);
+    let rw = getJson(SITE_REWARDS_KEY, null);
 
-    if (!cn || !rw) {
-        const have = cn ? 'cn.bing.com' : rw ? 'rewards.bing.com' : '无';
-        const missing = cn ? 'rewards.bing.com' : rw ? 'cn.bing.com' : '两侧';
-        $.log(`⏭️ 等待配对：已有 ${have}，缺 ${missing}`);
+    if (cn && now - cn.ts > PAIR_WINDOW_MS) { $.setval('', SITE_CN_KEY); cn = null; }
+    if (rw && now - rw.ts > PAIR_WINDOW_MS) { $.setval('', SITE_REWARDS_KEY); rw = null; }
+
+    if (!cn && !rw) {
+        $.log('⏭️ 无有效抓包（已过期或未抓到），请重新访问 cn.bing.com / rewards.bing.com');
         return { ready: false };
     }
 
-    if (now - cn.ts > PAIR_WINDOW_MS || now - rw.ts > PAIR_WINDOW_MS) {
-        if (now - cn.ts > PAIR_WINDOW_MS) $.setval('', SITE_CN_KEY);
-        if (now - rw.ts > PAIR_WINDOW_MS) $.setval('', SITE_REWARDS_KEY);
-        $.log('⏭️ 抓包超过 30 分钟，已作废，请重新访问两个地址');
-        return { ready: false };
+    let merged;
+    if (cn && rw) {
+        if (sameAccount(cn, rw)) {
+            merged = mergeCookies(parseCookies(cn.cookie), parseCookies(rw.cookie));
+        } else {
+            const staleKey = cn.ts <= rw.ts ? SITE_CN_KEY : SITE_REWARDS_KEY;
+            const newer = cn.ts <= rw.ts ? rw : cn;
+            $.setval('', staleKey);
+            $.log(`⚠️ 两侧账号不一致（${maskUid(cn.uid || cn.authId)} ≠ ${maskUid(rw.uid || rw.authId)}），丢弃较旧一侧`);
+            merged = parseCookies(newer.cookie);
+        }
+    } else {
+        merged = parseCookies((cn || rw).cookie);
+        $.log('ℹ️ 单侧抓包直接同步（另一侧只做补充合并）');
     }
 
-    if (cn.uid !== rw.uid) {
-        // 用户在两次抓包之间切了账号：丢弃较旧的一侧，等新账号两侧齐全
-        const staleKey = cn.ts <= rw.ts ? SITE_CN_KEY : SITE_REWARDS_KEY;
-        $.setval('', staleKey);
-        $.log(`⚠️ 两侧账号不一致（${maskUid(cn.uid)} ≠ ${maskUid(rw.uid)}），已丢弃较旧一侧`);
-        return { ready: false };
-    }
-
-    const merged = mergeCookies(parseCookies(cn.cookie), parseCookies(rw.cookie));
     const check = validateCookieMap(merged);
     if (!check.valid) {
-        $.log(`⚠️ Cookie 缺少必需字段: ${check.missing.join(', ')}，继续等待完整抓包`);
+        $.log(`⚠️ Cookie 缺少必需字段: ${check.missing.join(', ')}，继续等待登录态抓包`);
         return { ready: false };
     }
 
+    const identity = identityFromMap(merged);
     return {
         ready: true,
-        uid: cn.uid,
-        uidField: cn.uidField,
+        uid: identity ? identity.value : '',
+        uidField: identity ? identity.field : '',
+        authId: authIdFromMap(merged),
         cookie: serializeCookies(merged)
     };
 }
@@ -551,14 +584,26 @@ function clearBypassFlag() {
 }
 
 /**
+ * 判断已有环境变量是否属于当前账号：_U 相等，或 .MSA.Auth 哈希相等
+ * （Bing App 原生请求与 WebView 请求的 _U 不同，靠 authId 兜底）
+ */
+function envBelongsTo(envValue, uid, authId) {
+    if (uid && identityOfValue(envValue) === uid) return true;
+    if (authId && authIdOfValue(envValue) === authId) return true;
+    return false;
+}
+
+/**
  * 同步 Cookie 到青龙
  */
 async function syncToQinglong(merged) {
-    const uid = merged.uid;
+    const uid = merged.uid || merged.authId || '';
+    const authId = merged.authId || '';
+    const accountKey = authId || uid;
     const cookie = merged.cookie;
     const config = getConfig();
 
-    const updateCheck = shouldUpdate(uid, cookie, config);
+    const updateCheck = shouldUpdate(accountKey, cookie, config);
     if (!updateCheck.should) {
         return;
     }
@@ -569,7 +614,7 @@ async function syncToQinglong(merged) {
         return;
     }
 
-    if (!acquireSyncLock(uid)) {
+    if (!acquireSyncLock(accountKey)) {
         $.log(`⏭️ 同步进行中，跳过 [${maskUid(uid)}]`);
         return;
     }
@@ -590,7 +635,7 @@ async function syncToQinglong(merged) {
         const bingEnvs = envListResult.data.filter(
             env => typeof env.name === 'string' && env.name.startsWith(ENV_PREFIX)
         );
-        const existingEnvs = bingEnvs.filter(env => identityOfValue(env.value) === uid);
+        const existingEnvs = bingEnvs.filter(env => envBelongsTo(env.value, uid, authId));
 
         let result;
 
@@ -608,7 +653,7 @@ async function syncToQinglong(merged) {
         }
 
         if (result.success) {
-            updateCache(uid, cookie);
+            updateCache(accountKey, cookie);
             clearBypassFlag();
             if (result.noChange) {
                 $.log(`⏭️ 无需更新 [${maskUid(uid)}]`);
@@ -623,7 +668,7 @@ async function syncToQinglong(merged) {
             $.msg('Bing Cookie Sync', '❌ 同步失败', result.message);
         }
     } finally {
-        releaseSyncLock(uid);
+        releaseSyncLock(accountKey);
     }
 }
 

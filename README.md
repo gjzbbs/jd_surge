@@ -152,11 +152,11 @@ https://raw.githubusercontent.com/gjzbbs/jd_surge/main/bing_cookie_sync.sgmodule
 
 Quantumult X 用 `bing_cookie_sync.snippet`。抓取流程：
 
-1. 浏览器登录 `https://cn.bing.com/`
+1. 浏览器登录 `https://cn.bing.com/`，或直接打开 Bing App / `https://rewards.bing.com/`
 2. 点右侧【查看仪表板】跳到 `https://rewards.bing.com/`
-3. 两侧各触发一次请求即可——脚本比对 `_U` 确认是同一账号，合并 Cookie 后写入青龙 `bing_ck_1`（第二个账号 `bing_ck_2`，按 `_U` 稳定匹配，最多 50 个）
+3. 随便触发一次请求即可：脚本抓到含 `.MSA.Auth` 的 Cookie 就写入青龙 `bing_ck_1`（第二个账号 `bing_ck_2`，按 `.MSA.Auth` 哈希稳定匹配，最多 50 个）；两侧都抓到且属同一账号时自动合并补齐字段
 
-Cookie 必须同时含 `tifacfaatcs` 与 `.MSA.Auth`，缺任一个都不写入。间隔内同值不重复同步，绕过标志 `bing_bypass_interval_check=true` 可强制刷新一次。
+Cookie 必须含 `.MSA.Auth`（认证字段），缺了不写入。`tifacfaatcs` 只在浏览器侧出现、Bing App 流量没有，rewards 脚本也不校验它，所以不作必需条件（有就一起带上）。同一账号原生请求与 WebView 请求的 `_U` 不同，按 `.MSA.Auth` 哈希认账号。间隔内同值不重复同步，绕过标志 `bing_bypass_interval_check=true` 可强制刷新一次。
 
 ## 🔑 获取青龙应用凭证
 
