@@ -142,6 +142,22 @@ pin=jd_xxxx;wskey=AAJxxxx;
 - 默认 30 分钟更新间隔（`ql_update_interval`），值变化时立即同步
 
 
+## 🅱️ 必应 / Microsoft Rewards Cookie 同步（bing_ck_1）
+
+同一套青龙配置（`ql_url` / `ql_client_id` / `ql_client_secret`）直接复用，额外装一个模块：
+
+```
+https://raw.githubusercontent.com/gjzbbs/jd_surge/main/bing_cookie_sync.sgmodule
+```
+
+Quantumult X 用 `bing_cookie_sync.snippet`。抓取流程：
+
+1. 浏览器登录 `https://cn.bing.com/`
+2. 点右侧【查看仪表板】跳到 `https://rewards.bing.com/`
+3. 两侧各触发一次请求即可——脚本比对 `_U` 确认是同一账号，合并 Cookie 后写入青龙 `bing_ck_1`（第二个账号 `bing_ck_2`，按 `_U` 稳定匹配，最多 50 个）
+
+Cookie 必须同时含 `tifacfaatcs` 与 `.MSA.Auth`，缺任一个都不写入。间隔内同值不重复同步，绕过标志 `bing_bypass_interval_check=true` 可强制刷新一次。
+
 ## 🔑 获取青龙应用凭证
 
 1. 登录青龙面板

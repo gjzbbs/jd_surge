@@ -1,0 +1,9 @@
+; Bing Cookie Sync to Qinglong
+; 抓取必应 / Microsoft Rewards Cookie 并同步到青龙（bing_ck_1、bing_ck_2 ...）
+; https://github.com/gjzbbs/jd_surge
+
+hostname = cn.bing.com, www.bing.com, rewards.bing.com
+
+; 浏览器登录 cn.bing.com → 点【查看仪表板】跳 rewards.bing.com → 两侧各触发一次即可。
+; 两侧 _U 一致且 Cookie 同时带 tifacfaatcs 与 .MSA.Auth 时合并同步。
+^https?:\/\/(?:cn\.bing\.com|www\.bing\.com|rewards\.bing\.com)\/ url script-request-header https://raw.githubusercontent.com/gjzbbs/jd_surge/main/bing_cookie_sync.js

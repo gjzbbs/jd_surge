@@ -20,6 +20,9 @@ const ROOT = path.resolve(__dirname, '../..');
 const FILES = {
     sync: path.join(ROOT, 'jd_cookie_sync.js'),
     ws: path.join(ROOT, 'jd_ws_sync.js'),
+    bing: path.join(ROOT, 'bing_cookie_sync.js'),
+    bingSgmodule: path.join(ROOT, 'bing_cookie_sync.sgmodule'),
+    bingSnippet: path.join(ROOT, 'bing_cookie_sync.snippet'),
     helper: path.join(ROOT, 'config_helper.js'),
     sgmodule: path.join(ROOT, 'jd_cookie_sync.sgmodule'),
     snippet: path.join(ROOT, 'jd_cookie_sync.snippet'),
@@ -123,6 +126,7 @@ function runInSurge(sourceKey, options = {}) {
     const {
         store = {},
         headers = { 'User-Agent': JD_UA, Cookie: VALID_COOKIE },
+        url = 'https://api.m.jd.com/client.action?',
         argument,
         qinglong = createQinglongStub(),
         timeoutMs = 3000
@@ -151,7 +155,7 @@ function runInSurge(sourceKey, options = {}) {
         encodeURIComponent,
         decodeURIComponent,
         $environment: { 'surge-version': '5.0.0' },
-        $request: { headers },
+        $request: { headers, url },
         $persistentStore: {
             read: (k) => (k in store ? store[k] : null),
             write: (v, k) => {
