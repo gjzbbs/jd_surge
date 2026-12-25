@@ -387,7 +387,7 @@ test('只有 wskey 的请求读取共享 pt_pin 缓存完成组合', async () =>
     const qinglong = createQinglongStub();
     await runInSurge('ws', {
         store,
-        headers: headers('wskey=AAJtest1234567890;pin_hash=3564895426;'),
+        headers: headers('wskey=AAJtest1234567890;pin_hash=-730071870;'),
         qinglong
     });
 
@@ -411,14 +411,14 @@ test('共享 pt_pin 缓存超过 5 分钟不再使用', async () => {
 });
 
 test('pin_hash 与 pin 一致时正常配对', async () => {
-    // pin_hash = Java String.hashCode(pt_pin.toLowerCase())：jd_testuser -> 3564895426
+    // pin_hash = Java String.hashCode(pt_pin.toLowerCase())：jd_testuser -> -730071870
     const store = config({
         jd_last_pt_pin: JSON.stringify({ pin: PIN, ts: Date.now() })
     });
     const qinglong = createQinglongStub();
     await runInSurge('ws', {
         store,
-        headers: headers('wskey=AAJtest1234567890;pin_hash=3564895426;'),
+        headers: headers('wskey=AAJtest1234567890;pin_hash=-730071870;'),
         qinglong
     });
 
@@ -450,7 +450,7 @@ test('切号后旧号的 stale wskey 不会配给新号 pin', async () => {
     const qinglong = createQinglongStub();
     const { requests } = await runInSurge('ws', {
         store,
-        headers: headers('wskey=AAJtest1234567890;pin_hash=3564895426;'),
+        headers: headers('wskey=AAJtest1234567890;pin_hash=-730071870;'),
         qinglong
     });
 
@@ -498,4 +498,51 @@ test('切号后 pin_hash 与共享缓存里的新 pin 对得上：直接用缓�
     const add = qinglong.requests.find((r) => r.method === 'POST');
     assert.ok(add);
     assert.equal(JSON.parse(add.body)[0].value, 'pin=jd_other;wskey=AAJnew0000000000000;');
+});
+
+test('pin_hash 为负数（有符号 32 位）时仍能正确配对', async () => {
+    // 2026-12-25 三号抓包实测：jd_6bf33a5158fa5 -> pin_hash=-1055893681
+    const store = config({
+        jd_last_pt_pin: JSON.stringify({ pin: 'jd_6bf33a5158fa5', ts: Date.now() })
+    });
+    const qinglong = createQinglongStub();
+    await runInSurge('ws', {
+        store,
+        headers: headers('wskey=AAJnew0000000000000;pin_hash=-1055893681;'),
+        qinglong
+    });
+    const add = qinglong.requests.find((r) => r.method === 'POST');
+    assert.ok(add, '负 pin_hash 应能与同 hash 的 pin 配对');
+    assert.equal(JSON.parse(add.body)[0].value, 'pin=jd_6bf33a5158fa5;wskey=AAJnew0000000000000;');
+});
+
+test('新号 wskey 先到、旧号 pin 随后到达：不得把新号 wskey 配给旧号 pin', async () => {
+    // 抓包时序：26301ms 新号(3) 的 wskey 先出现，27221ms 旧号(2) 的 mars pin 还在流；
+    // 直到 29733ms 新号 pin 才到。旧 pin 到达时必须拒绝配对并保留新号 wskey。
+    const now = Date.now();
+    const store = config({
+        jd_wskey_temp: JSON.stringify({
+            pin: 'jd_testuser', pinTs: now - 5000,
+            wskey: 'AAJnew0000000000000', wskeyTs: now - 1000,
+            pinHash: '-1055893681', ts: now - 1000
+        }),
+        jd_last_pt_pin: JSON.stringify({ pin: 'jd_testuser', ts: now - 5000 })
+    });
+    const q1 = createQinglongStub();
+    await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_testuser;'),
+        qinglong: q1
+    });
+    assert.equal(q1.requests.length, 0, '旧号 pin 与新号 wskey 不得配对');
+
+    const q2 = createQinglongStub();
+    await runInSurge('ws', {
+        store,
+        headers: headers('pt_pin=jd_6bf33a5158fa5;'),
+        qinglong: q2
+    });
+    const add = q2.requests.find((r) => r.method === 'POST');
+    assert.ok(add, '新号 pin 到达后应与保留的 wskey 配对');
+    assert.equal(JSON.parse(add.body)[0].value, 'pin=jd_6bf33a5158fa5;wskey=AAJnew0000000000000;');
 });

@@ -38,15 +38,16 @@ const WSKEY_PAIR_MAX_GAP = 40000;
 const PIN_CACHE_KEY = 'jd_last_pt_pin';
 const PIN_CACHE_TTL = 300000; // 5 分钟，防止切换账号后拿旧 pin 串号
 
-// JD 的 pin_hash = Java String.hashCode(pt_pin.toLowerCase()) 的 32 位无符号十进制。
-// 抓包实测：pt_pin=jd_wPejweNafKmx → pin_hash=1489701844。用来校验本次 wskey 与 pin 是否同一账号。
+// JD 的 pin_hash = Java String.hashCode(pt_pin.toLowerCase()) 的有符号 32 位十进制。
+// 抓包实测：jd_wPejweNafKmx → 1489701844，723458699_m → -1389944443，jd_6bf33a5158fa5 → -1055893681。
+// 用负数时必须按有符号比较，>>>=0 的无符号形式会对不上。
 function pinHash(pin) {
     const s = String(pin).toLowerCase();
     let h = 0;
     for (let i = 0; i < s.length; i++) {
         h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
     }
-    return String(h >>> 0);
+    return String(h);
 }
 
 // ============= 配置管理 =============
@@ -179,16 +180,17 @@ function extractWskey(headers) {
 
     setJson(WSKEY_TEMP_KEY, temp);
 
-    if (temp.pin && temp.wskey && pinHashMatch && pinHash(temp.pin) !== pinHashMatch[1]) {
-        // temp.pin 与这次 wskey 的 pin_hash 不一致：先看共享缓存里有没有 hash 对得上的 pin
+    if (temp.pin && temp.wskey && temp.pinHash && pinHash(temp.pin) !== temp.pinHash) {
+        // temp.pin 与手里 wskey 的 pin_hash 不一致：先看共享缓存里有没有 hash 对得上的 pin
         const cachedPin = getJson(PIN_CACHE_KEY, null);
-        if (cachedPin && cachedPin.pin && pinHash(cachedPin.pin) === pinHashMatch[1]) {
+        if (cachedPin && cachedPin.pin && pinHash(cachedPin.pin) === temp.pinHash) {
             temp.pin = cachedPin.pin;
             temp.pinTs = now;
             temp.ts = now;
         } else {
-            // 丢弃不匹配的 pin，保留 wskey + pinHash，等匹配的 pin 请求到达后再配对
-            $.log('⚠️ pin_hash 与 pin 不一致，丢弃 pin 保留 wskey 等待匹配的 pin');
+            // pin 的 pin_hash 才是账号归属的硬证据：hash 对不上就丢 pin、留 wskey + pinHash，
+            // 等匹配的 pin 到达（或下一个 wskey 覆盖 pinHash）再配对
+            $.log('⚠️ pin_hash 与 pin 不一致，丢弃 pin，保留 wskey 等待匹配的 pin');
             delete temp.pin;
             delete temp.pinTs;
             temp.ts = now;
