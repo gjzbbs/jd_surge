@@ -3,7 +3,11 @@
  * 只抓 https://rewards.bing.com/ 的 Cookie，同步到青龙面板（bing_ck_1、bing_ck_2 ...）
  *
  * 抓取流程：打开 Bing App 或浏览器访问 https://rewards.bing.com/（登录状态），
- * 抓到带 .MSA.Auth 的 Cookie 即同步；账号按 SRCHUID 的 GUID 识别。
+ * 抓到带 .MSA.Auth 的 Cookie 即同步。
+ *
+ * 账号识别：用 rewards dashboard 页面里的登录邮箱（与青龙备注里写的
+ * 「Microsoft Rewards <邮箱>」比对，备注命中即认作同一账号）；抓不到邮箱时
+ * 退回 SRCHUID 的 GUID / _U 匹配。同一个账号始终复用原来的 bing_ck_N 名字。
  */
 
 const $ = new Env('Bing Cookie Sync');
@@ -24,6 +28,14 @@ const ENV_MAX_INDEX = 50;
 
 // 必需字段：.MSA.Auth（登录态认证）
 const AUTH_FIELD = '.MSA.Auth';
+
+// rewards dashboard（与 rewards 脚本 get_rewards_points 抓同一页），用于取登录邮箱做备注标记
+const DASHBOARD_URL = 'https://rewards.bing.com/dashboard';
+const DASHBOARD_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36 Edg/139.0.0.0';
+const DASHBOARD_TIMEOUT = 5000;
+const EMAIL_RE = /\\?"children\\?"\s*:\s*\\?"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\\?"/;
+const EMAIL_PLAIN_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+const REMARK_PREFIX = 'Microsoft Rewards ';
 
 const DEFAULT_UPDATE_INTERVAL = 1800; // 默认30分钟
 const REQUEST_TIMEOUT = 6000;         // 单次请求超时，必须显著小于 sgmodule 的 timeout=20
@@ -162,6 +174,45 @@ function validateCookieMap(map) {
     const missing = [];
     if (!map[AUTH_FIELD]) missing.push(AUTH_FIELD);
     return { valid: missing.length === 0, missing };
+}
+
+function emailOfRemarks(remarks) {
+    const m = String(remarks || '').match(EMAIL_PLAIN_RE);
+    return m ? m[0].toLowerCase() : null;
+}
+
+function remarkFor(email, uid) {
+    return `${REMARK_PREFIX}${email || maskUid(uid)}`;
+}
+
+/**
+ * 用已抓到的 Cookie 请求 rewards dashboard，从页面里取登录邮箱。
+ * 邮箱稳定（Cookie 轮换、App/WebView 两套 _U、重登后 GUID 变了都不变），
+ * 写进备注当账号标记，下次抓包按备注匹配回原来的 bing_ck_N。
+ */
+async function fetchAccountEmail(cookie) {
+    try {
+        const response = await httpRequest({
+            url: DASHBOARD_URL,
+            headers: {
+                'Cookie': cookie,
+                'User-Agent': DASHBOARD_UA,
+                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'Accept-Language': 'zh-CN,zh-Hans;q=0.9,en;q=0.8'
+            },
+            _timeout: DASHBOARD_TIMEOUT
+        });
+        const body = response.body || '';
+        const m = body.match(EMAIL_RE) || body.match(EMAIL_PLAIN_RE);
+        if (!m) {
+            $.log('⚠️ rewards dashboard 未解析到邮箱，退回 GUID/_U 匹配');
+            return null;
+        }
+        return String(m[1] || m[0]).toLowerCase();
+    } catch (error) {
+        $.log(`⚠️ 读取 rewards 登录邮箱失败，退回 GUID/_U 匹配: ${error.message || error}`);
+        return null;
+    }
 }
 
 function maskUid(uid) {
@@ -445,6 +496,11 @@ function getEnvId(env) {
     return env._id || env.id;
 }
 
+function envIndex(env) {
+    const match = /^bing_ck_(\d+)$/.exec(env.name || '');
+    return match ? Number(match[1]) : 999999;
+}
+
 /** 在 bing_ck_1..50 里挑最小的空闲序号 */
 function pickEnvName(bingEnvs) {
     const used = new Set();
@@ -482,10 +538,15 @@ async function deleteAllEnvs(config, token, envs) {
 }
 
 /**
- * 处理同一账号已存在的环境变量（按 _U 匹配，变量名保持不变）
+ * 处理同一账号已存在的环境变量（变量名保持不变）：
+ * 优先用备注里的邮箱标记认账号，其次 GUID/_U 匹配到的第一顺位（序号最小）。
  */
-async function handleExistingEnvs(config, token, existingEnvs, cookie, uid) {
-    const envName = existingEnvs[0].name;
+async function handleExistingEnvs(config, token, existingEnvs, cookie, uid, email) {
+    const remarkMatch = email
+        ? existingEnvs.find(env => emailOfRemarks(env.remarks) === email)
+        : null;
+    const byIndex = existingEnvs.slice().sort((a, b) => envIndex(a) - envIndex(b));
+    const envName = (remarkMatch || byIndex[0]).name;
     const exactMatch = existingEnvs.find(env => env.value === cookie);
 
     if (exactMatch && existingEnvs.length === 1) {
@@ -500,7 +561,7 @@ async function handleExistingEnvs(config, token, existingEnvs, cookie, uid) {
 
     // 先加后删：顺序不可颠倒——先删后加时脚本若在两步之间被终止会导致该账号没有 Cookie
     $.log(`🔄 Cookie 已变化，更新中 [${maskUid(uid)}] → ${envName}`);
-    const addResult = await addEnv(config, token, envName, cookie, `Microsoft Rewards ${maskUid(uid)}`);
+    const addResult = await addEnv(config, token, envName, cookie, remarkFor(email, uid));
 
     if (!addResult.success) {
         $.log(`⚠️ 新增失败，保留旧环境变量等待重试 [${maskUid(uid)}]`);
@@ -524,11 +585,13 @@ function clearBypassFlag() {
 }
 
 /**
- * 判断已有环境变量是否属于当前账号：主键（SRCHUID GUID）相等，或 _U 相等兜底
+ * 判断已有环境变量是否属于当前账号：备注邮箱相等（主）、SRCHUID GUID 相等、_U 相等兜底
  */
-function envBelongsTo(envValue, accountId, uid) {
-    if (accountId && accountIdOfValue(envValue) === accountId) return true;
-    if (uid && uOfValue(envValue) === uid) return true;
+function envBelongsTo(env, accountId, uid, email) {
+    if (!env) return false;
+    if (email && emailOfRemarks(env.remarks) === email) return true;
+    if (accountId && accountIdOfValue(env.value) === accountId) return true;
+    if (uid && uOfValue(env.value) === uid) return true;
     return false;
 }
 
@@ -558,6 +621,8 @@ async function syncToQinglong(ready) {
     }
 
     try {
+        const email = await fetchAccountEmail(cookie);
+
         const tokenResult = await getQinglongToken(config);
         if (!tokenResult.success) {
             $.msg('Bing Cookie Sync', '获取 Token 失败', tokenResult.message);
@@ -573,12 +638,12 @@ async function syncToQinglong(ready) {
         const bingEnvs = envListResult.data.filter(
             env => typeof env.name === 'string' && env.name.startsWith(ENV_PREFIX)
         );
-        const existingEnvs = bingEnvs.filter(env => envBelongsTo(env.value, accountKey, ready.uid));
+        const existingEnvs = bingEnvs.filter(env => envBelongsTo(env, accountKey, ready.uid, email));
 
         let result;
 
         if (existingEnvs.length > 0) {
-            result = await handleExistingEnvs(config, tokenResult.token, existingEnvs, cookie, uid);
+            result = await handleExistingEnvs(config, tokenResult.token, existingEnvs, cookie, uid, email);
         } else {
             const envName = pickEnvName(bingEnvs);
             if (!envName) {
@@ -587,7 +652,7 @@ async function syncToQinglong(ready) {
                 return;
             }
             $.log(`➕ 新增账号 [${maskUid(uid)}] → ${envName}`);
-            result = await addEnv(config, tokenResult.token, envName, cookie, `Microsoft Rewards ${maskUid(uid)}`);
+            result = await addEnv(config, tokenResult.token, envName, cookie, remarkFor(email, uid));
         }
 
         if (result.success) {

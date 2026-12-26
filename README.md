@@ -155,7 +155,7 @@ Quantumult X 用 `bing_cookie_sync.snippet`。抓取流程：
 1. 打开 Bing App 或浏览器访问 `https://rewards.bing.com/`（需已登录微软账号）
 2. 随便触发一次请求即可：脚本只抓 `rewards.bing.com` 的 Cookie，带 `.MSA.Auth` 就写入青龙 `bing_ck_1`（第二个账号 `bing_ck_2`，最多 50 个）
 
-Cookie 必须含 `.MSA.Auth`（认证字段），缺了不写入；`cn.bing.com` / `www.bing.com` 的请求一律忽略。账号按 `SRCHUID` 里的 GUID 识别（`.MSA.Auth` 会轮换、`_U` 在 App 原生与 WebView 各一套，都不能当账号主键），同一账号只占一个 `bing_ck_N`，同账号多出来的旧变量自动清理。间隔内同值不重复同步，绕过标志 `bing_bypass_interval_check=true` 可强制刷新一次。
+Cookie 必须含 `.MSA.Auth`（认证字段），缺了不写入；`cn.bing.com` / `www.bing.com` 的请求一律忽略。账号按**青龙备注里的登录邮箱**识别：同步时脚本用抓到的 Cookie 打开 `https://rewards.bing.com/dashboard` 取登录邮箱，写进备注 `Microsoft Rewards <邮箱>`，下次抓包备注命中就复用原来的 `bing_ck_N`（多账号固定占 `bing_ck_1`/`bing_ck_2`）；拿不到邮箱时退回 `SRCHUID` 的 GUID / `_U` 匹配。同一账号只占一个 `bing_ck_N`，同账号多出来的旧变量自动清理。间隔内同值不重复同步，绕过标志 `bing_bypass_interval_check=true` 可强制刷新一次。
 
 ## 🔑 获取青龙应用凭证
 

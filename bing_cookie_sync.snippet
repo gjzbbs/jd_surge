@@ -5,5 +5,5 @@
 hostname = rewards.bing.com
 
 ; 打开 Bing App 或浏览器访问 https://rewards.bing.com/（登录状态）→ 触发一次请求即可。
-; 账号按 SRCHUID 的 GUID 识别，同一账号只占一个 bing_ck_N。
+; 账号按 rewards 页面登录邮箱（写入青龙备注「Microsoft Rewards <邮箱>」）识别，同一账号只占一个 bing_ck_N。
 ^https?:\/\/rewards\.bing\.com\/ url script-request-header https://raw.githubusercontent.com/gjzbbs/jd_surge/main/bing_cookie_sync.js

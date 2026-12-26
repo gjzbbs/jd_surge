@@ -50,8 +50,8 @@ function config(extra = {}) {
     return { ...FULL_CONFIG, ...extra };
 }
 
-function bingRow(id, name, value) {
-    return { id, name, value };
+function bingRow(id, name, value, remarks) {
+    return remarks === undefined ? { id, name, value } : { id, name, value, remarks };
 }
 
 async function captureRewards(store, qinglong, cookie = REWARDS_COOKIE, url = REWARDS_URL) {
@@ -177,6 +177,41 @@ test('新增失败时保留旧变量，不写缓存', async () => {
     assert.ok(!methodSequence(requests).includes('DELETE'), '新增失败后不得删除旧变量');
     assert.ok(notifications.some((n) => n.subtitle.includes('同步失败')), '失败应当通知用户');
     assert.equal(store[`bing_ck_cache_${ACCOUNT_PART}`], undefined, '同步失败不得写缓存');
+});
+
+test('备注邮箱命中：GUID 变了也复用原来的 bing_ck_1，并把邮箱写回备注', async () => {
+    const store = config();
+    const qinglong = createQinglongStub({
+        envs: [
+            bingRow(7, 'bing_ck_1', REWARDS_COOKIE_OTHER, 'Microsoft Rewards 723458699@qq.com')
+        ],
+        dashboardEmail: '723458699@qq.com'
+    });
+
+    const { requests } = await captureRewards(store, qinglong);
+    assert.ok(requests.some((r) => r.url.includes('rewards.bing.com/dashboard')), '必须先取 dashboard 邮箱');
+
+    const posts = requests.filter((r) => r.method === 'POST');
+    assert.equal(posts.length, 1, '只允许一次新增');
+    const payload = JSON.parse(posts[0].body)[0];
+    assert.equal(payload.name, 'bing_ck_1', '备注命中必须沿用 bing_ck_1，不得新建 bing_ck_2');
+    assert.equal(payload.remarks, 'Microsoft Rewards 723458699@qq.com');
+
+    const deletes = requests.filter((r) => r.method === 'DELETE').map((r) => r.body);
+    assert.deepEqual(deletes, ['[7]'], '旧值必须删除');
+});
+
+test('dashboard 取不到邮箱：退回 GUID/_U 匹配', async () => {
+    const store = config();
+    const qinglong = createQinglongStub({
+        envs: [bingRow(7, 'bing_ck_1', REWARDS_COOKIE_ROTATED)],
+        dashboardFails: true
+    });
+
+    const { requests } = await captureRewards(store, qinglong);
+    const posts = requests.filter((r) => r.method === 'POST');
+    assert.equal(posts.length, 1, '应当仍然同步');
+    assert.equal(JSON.parse(posts[0].body)[0].name, 'bing_ck_1', 'GUID 匹配沿用原变量名');
 });
 
 test('同账号同值：无任何写操作，也不打扰用户', async () => {

@@ -65,6 +65,8 @@ function createQinglongStub(opts = {}) {
         addFails = false,
         addDuplicate = false,
         deleteFails = false,
+        dashboardEmail = 'tester@example.com',
+        dashboardFails = false,
         hang = null // 'token' | 'add' 等：让该步永不回调，用于验证超时
     } = opts;
 
@@ -90,6 +92,12 @@ function createQinglongStub(opts = {}) {
                 if (hang === 'envs') return;
                 if (envListFails) return respond(cb, { code: 500, message: 'db down' });
                 return respond(cb, { code: 200, data: envs });
+            }
+            if (url.includes('rewards.bing.com/dashboard')) {
+                if (dashboardFails) return respond(cb, { code: 500, message: 'dashboard failed' });
+                // 与真实页面同形：Next.js flight 里的转义 JSON
+                const html = `<script>self.__next_f.push([1,"{\\"children\\":\\"${dashboardEmail}\\"}"])</script>`;
+                return cb(null, { status: 200, statusCode: 200 }, html);
             }
             return cb(`unexpected GET ${url}`);
         },
