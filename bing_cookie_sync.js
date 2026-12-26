@@ -1,13 +1,9 @@
 /**
  * Bing Cookie Sync to Qinglong
- * 自动抓取必应 / Microsoft Rewards Cookie 并同步到青龙面板（bing_ck_1、bing_ck_2 ...）
+ * 只抓 https://rewards.bing.com/ 的 Cookie，同步到青龙面板（bing_ck_1、bing_ck_2 ...）
  *
- * 抓取流程：
- *   1. 浏览器登录 https://cn.bing.com/（或直接打开 Bing App / rewards.bing.com）
- *   2. 点右侧【查看仪表板】跳转到 https://rewards.bing.com/
- *   3. 抓到的 Cookie 含 .MSA.Auth 即可同步（单侧即可，另一侧只做补充合并）
- *
- * 必需字段只有 .MSA.Auth（Bing App 流量不带 tifacfaatcs，rewards v2.5 也不校验它）。
+ * 抓取流程：打开 Bing App 或浏览器访问 https://rewards.bing.com/（登录状态），
+ * 抓到带 .MSA.Auth 的 Cookie 即同步；账号按 SRCHUID 的 GUID 识别。
  */
 
 const $ = new Env('Bing Cookie Sync');
@@ -26,18 +22,13 @@ const CONFIG_KEYS = {
 const ENV_PREFIX = 'bing_ck_';
 const ENV_MAX_INDEX = 50;
 
-// 必需字段：.MSA.Auth（登录态认证）。tifacfaatcs 只在浏览器侧出现，Bing App 流量没有，不能当门槛
-const REQUIRED_MARK = 'tifacfaatcs';
+// 必需字段：.MSA.Auth（登录态认证）
 const AUTH_FIELD = '.MSA.Auth';
 
 const DEFAULT_UPDATE_INTERVAL = 1800; // 默认30分钟
 const REQUEST_TIMEOUT = 6000;         // 单次请求超时，必须显著小于 sgmodule 的 timeout=20
 const SYNC_LOCK_TTL = 30000;          // 同步锁自动过期时间，需大于脚本最长存活时间
 
-// 两侧抓包配对窗口：cn.bing.com 与 rewards.bing.com 的抓包必须在这个时间内
-const PAIR_WINDOW_MS = 30 * 60 * 1000;
-
-const SITE_CN_KEY = 'bing_ck_site_cn';
 const SITE_REWARDS_KEY = 'bing_ck_site_rewards';
 
 // ============= 配置管理 =============
@@ -101,14 +92,13 @@ function setJson(key, value) {
     }
 }
 
-/** 按主机名判定抓包来源：rewards.bing.com / cn.bing.com 或 www.bing.com */
+/** 只抓 rewards.bing.com：rewards 页面请求携带的 Cookie 就是 rewards 脚本要用的那份 */
 function siteFromUrl(url) {
     const match = String(url || '').match(/^https?:\/\/([^/?#]+)/i);
     if (!match) return null;
     const host = match[1].toLowerCase();
 
     if (/(^|\.)rewards\.bing\.com$/.test(host)) return 'rewards';
-    if (/(^|\.)(?:cn|www|global)?bing\.com$/.test(host)) return 'cn';
     return null;
 }
 
@@ -138,33 +128,31 @@ function serializeCookies(map) {
     return Object.keys(map).map((name) => `${name}=${map[name]}`).join('; ');
 }
 
-function mergeCookies(base, override) {
-    const merged = Object.create(null);
-    for (const name of Object.keys(base)) merged[name] = base[name];
-    for (const name of Object.keys(override)) merged[name] = override[name];
-    return merged;
-}
-
 /**
- * Bing App 原生请求与 WebView 请求的 _U 不一致（同一个 .MSA.Auth），
- * 所以账号主键用 .MSA.Auth 的短哈希，_U 只做展示与兜底匹配。
+ * 账号标识：优先 SRCHUID 的 GUID——同一账号在 App 原生请求与 WebView 请求里一致；
+ * .MSA.Auth 是会轮换的会话令牌（App 原生与 WebView 各一份），_U 也是两套，
+ * 用它们当主键会把同一个账号反复当成新账号，产生多个 bing_ck_。
  */
-function hashAuth(value) {
-    let h = 0x811c9dc5;
-    const s = String(value || '');
-    for (let i = 0; i < s.length; i++) {
-        h ^= s.charCodeAt(i);
-        h = Math.imul(h, 0x01000193) >>> 0;
-    }
-    return h.toString(16).padStart(8, '0');
+function srchGuid(map) {
+    const m = String(map['SRCHUID'] || '').match(/GUID=([0-9A-Fa-f-]+)/);
+    return m ? m[1].toUpperCase() : null;
 }
 
-function authIdFromMap(map) {
-    return map[AUTH_FIELD] ? hashAuth(map[AUTH_FIELD]) : null;
+function accountIdFromMap(map) {
+    const guid = srchGuid(map);
+    if (guid) return { id: `guid:${guid}`, field: 'SRCHUID' };
+    if (map['_U']) return { id: `u:${map['_U']}`, field: '_U' };
+    if (map['MUID']) return { id: `m:${map['MUID']}`, field: 'MUID' };
+    return null;
 }
 
-function authIdOfValue(value) {
-    return authIdFromMap(parseCookies(value));
+function accountIdOfValue(value) {
+    const account = accountIdFromMap(parseCookies(value));
+    return account ? account.id : null;
+}
+
+function uOfValue(value) {
+    return parseCookies(value)['_U'] || null;
 }
 
 /**
@@ -174,22 +162,6 @@ function validateCookieMap(map) {
     const missing = [];
     if (!map[AUTH_FIELD]) missing.push(AUTH_FIELD);
     return { valid: missing.length === 0, missing };
-}
-
-/**
- * 账号标识：优先 _U，其次 MUID、SRCHUID。
- * _U 是 Bing 的用户 GUID，同账号跨 cn.bing.com / rewards.bing.com 一致。
- */
-function identityFromMap(map) {
-    if (map['_U']) return { field: '_U', value: map['_U'] };
-    if (map['MUID']) return { field: 'MUID', value: map['MUID'] };
-    if (map['SRCHUID']) return { field: 'SRCHUID', value: map['SRCHUID'] };
-    return null;
-}
-
-function identityOfValue(value) {
-    const id = identityFromMap(parseCookies(value));
-    return id ? id.value : null;
 }
 
 function maskUid(uid) {
@@ -212,10 +184,10 @@ function cacheKeys(uid) {
     };
 }
 
-// ============= 抓包记录与配对 =============
+// ============= 抓包记录 =============
 
 /**
- * 记录一侧抓包。匿名 Cookie（既无 tifacfaatcs 也无 .MSA.Auth）直接忽略，
+ * 只记录 rewards.bing.com 的抓包。未登录（无 .MSA.Auth）的请求忽略，
  * 避免把已抓到的登录态覆盖成匿名态。
  */
 function recordCapture(site, headers) {
@@ -223,80 +195,48 @@ function recordCapture(site, headers) {
     if (!cookieHeader) return null;
 
     const map = parseCookies(cookieHeader);
-    if (!map[REQUIRED_MARK] && !map[AUTH_FIELD]) return null;
+    if (!map[AUTH_FIELD]) {
+        $.log('⏭️ rewards Cookie 无 .MSA.Auth（未登录），跳过');
+        return null;
+    }
 
-    const identity = identityFromMap(map);
-    const authId = authIdFromMap(map);
-    if (!identity && !authId) {
-        $.log('⚠️ Cookie 里没有 _U / MUID / .MSA.Auth，无法识别账号，跳过');
+    const account = accountIdFromMap(map);
+    if (!account) {
+        $.log('⚠️ Cookie 里没有 SRCHUID / _U / MUID，无法识别账号，跳过');
         return null;
     }
 
     const record = {
         cookie: serializeCookies(map),
-        uid: identity ? identity.value : '',
-        uidField: identity ? identity.field : '',
-        authId: authId || '',
+        accountId: account.id,
+        idField: account.field,
         ts: Date.now()
     };
 
-    setJson(site === 'rewards' ? SITE_REWARDS_KEY : SITE_CN_KEY, record);
-    $.log(`🔄 已抓取 [${site === 'rewards' ? 'rewards.bing.com' : 'www/cn.bing.com'}] uid=${maskUid(record.uid || authId || '?')}${authId ? '' : ' (仅 tifacfaatcs)'}`);
+    setJson(SITE_REWARDS_KEY, record);
+    $.log(`🔄 已抓取 [rewards.bing.com] 账号=${maskUid(record.accountId)} (${record.idField})`);
     return record;
 }
 
-/** 两侧是否同一账号：有 .MSA.Auth 时按 authId 比，否则按 _U 等 uid 比 */
-function sameAccount(a, b) {
-    if (a.authId && b.authId) return a.authId === b.authId;
-    if (a.uid && b.uid) return a.uid === b.uid;
-    return false;
-}
-
-/**
- * 单侧带 .MSA.Auth 即可同步；两侧都抓到且同一账号时合并（rewards 覆盖 cn）。
- * _U 在 Bing App 原生请求与 WebView 请求里不同，所以账号按 authId 认。
- */
-function buildPair(now) {
-    let cn = getJson(SITE_CN_KEY, null);
-    let rw = getJson(SITE_REWARDS_KEY, null);
-
-    if (cn && now - cn.ts > PAIR_WINDOW_MS) { $.setval('', SITE_CN_KEY); cn = null; }
-    if (rw && now - rw.ts > PAIR_WINDOW_MS) { $.setval('', SITE_REWARDS_KEY); rw = null; }
-
-    if (!cn && !rw) {
-        $.log('⏭️ 无有效抓包（已过期或未抓到），请重新访问 cn.bing.com / rewards.bing.com');
+/** 校验记录并整理成待同步结构 */
+function buildReady(record) {
+    if (!record || !record.cookie) {
+        $.log('⏭️ 无有效抓包，请重新访问 https://rewards.bing.com/');
         return { ready: false };
     }
-
-    let merged;
-    if (cn && rw) {
-        if (sameAccount(cn, rw)) {
-            merged = mergeCookies(parseCookies(cn.cookie), parseCookies(rw.cookie));
-        } else {
-            const staleKey = cn.ts <= rw.ts ? SITE_CN_KEY : SITE_REWARDS_KEY;
-            const newer = cn.ts <= rw.ts ? rw : cn;
-            $.setval('', staleKey);
-            $.log(`⚠️ 两侧账号不一致（${maskUid(cn.uid || cn.authId)} ≠ ${maskUid(rw.uid || rw.authId)}），丢弃较旧一侧`);
-            merged = parseCookies(newer.cookie);
-        }
-    } else {
-        merged = parseCookies((cn || rw).cookie);
-        $.log('ℹ️ 单侧抓包直接同步（另一侧只做补充合并）');
-    }
-
-    const check = validateCookieMap(merged);
+    const map = parseCookies(record.cookie);
+    const check = validateCookieMap(map);
     if (!check.valid) {
         $.log(`⚠️ Cookie 缺少必需字段: ${check.missing.join(', ')}，继续等待登录态抓包`);
         return { ready: false };
     }
-
-    const identity = identityFromMap(merged);
+    const account = accountIdFromMap(map);
     return {
         ready: true,
-        uid: identity ? identity.value : '',
-        uidField: identity ? identity.field : '',
-        authId: authIdFromMap(merged),
-        cookie: serializeCookies(merged)
+        accountId: account ? account.id : '',
+        idField: account ? account.field : '',
+        uid: map['_U'] || '',
+        cookie: serializeCookies(map)
     };
 }
 
@@ -584,23 +524,21 @@ function clearBypassFlag() {
 }
 
 /**
- * 判断已有环境变量是否属于当前账号：_U 相等，或 .MSA.Auth 哈希相等
- * （Bing App 原生请求与 WebView 请求的 _U 不同，靠 authId 兜底）
+ * 判断已有环境变量是否属于当前账号：主键（SRCHUID GUID）相等，或 _U 相等兜底
  */
-function envBelongsTo(envValue, uid, authId) {
-    if (uid && identityOfValue(envValue) === uid) return true;
-    if (authId && authIdOfValue(envValue) === authId) return true;
+function envBelongsTo(envValue, accountId, uid) {
+    if (accountId && accountIdOfValue(envValue) === accountId) return true;
+    if (uid && uOfValue(envValue) === uid) return true;
     return false;
 }
 
 /**
  * 同步 Cookie 到青龙
  */
-async function syncToQinglong(merged) {
-    const uid = merged.uid || merged.authId || '';
-    const authId = merged.authId || '';
-    const accountKey = authId || uid;
-    const cookie = merged.cookie;
+async function syncToQinglong(ready) {
+    const uid = ready.accountId;
+    const accountKey = ready.accountId;
+    const cookie = ready.cookie;
     const config = getConfig();
 
     const updateCheck = shouldUpdate(accountKey, cookie, config);
@@ -635,7 +573,7 @@ async function syncToQinglong(merged) {
         const bingEnvs = envListResult.data.filter(
             env => typeof env.name === 'string' && env.name.startsWith(ENV_PREFIX)
         );
-        const existingEnvs = bingEnvs.filter(env => envBelongsTo(env.value, uid, authId));
+        const existingEnvs = bingEnvs.filter(env => envBelongsTo(env.value, accountKey, ready.uid));
 
         let result;
 
@@ -690,13 +628,13 @@ async function syncToQinglong(merged) {
             return;
         }
 
-        const pair = buildPair(Date.now());
-        if (!pair.ready) {
+        const ready = buildReady(captured);
+        if (!ready.ready) {
             $.done({});
             return;
         }
 
-        await syncToQinglong(pair);
+        await syncToQinglong(ready);
     } catch (error) {
         $.log(`❌ 脚本执行异常: ${error.message || error}`);
         $.msg('Bing Cookie Sync', '脚本执行异常', String(error));

@@ -152,11 +152,10 @@ https://raw.githubusercontent.com/gjzbbs/jd_surge/main/bing_cookie_sync.sgmodule
 
 Quantumult X 用 `bing_cookie_sync.snippet`。抓取流程：
 
-1. 浏览器登录 `https://cn.bing.com/`，或直接打开 Bing App / `https://rewards.bing.com/`
-2. 点右侧【查看仪表板】跳到 `https://rewards.bing.com/`
-3. 随便触发一次请求即可：脚本抓到含 `.MSA.Auth` 的 Cookie 就写入青龙 `bing_ck_1`（第二个账号 `bing_ck_2`，按 `.MSA.Auth` 哈希稳定匹配，最多 50 个）；两侧都抓到且属同一账号时自动合并补齐字段
+1. 打开 Bing App 或浏览器访问 `https://rewards.bing.com/`（需已登录微软账号）
+2. 随便触发一次请求即可：脚本只抓 `rewards.bing.com` 的 Cookie，带 `.MSA.Auth` 就写入青龙 `bing_ck_1`（第二个账号 `bing_ck_2`，最多 50 个）
 
-Cookie 必须含 `.MSA.Auth`（认证字段），缺了不写入。`tifacfaatcs` 只在浏览器侧出现、Bing App 流量没有，rewards 脚本也不校验它，所以不作必需条件（有就一起带上）。同一账号原生请求与 WebView 请求的 `_U` 不同，按 `.MSA.Auth` 哈希认账号。间隔内同值不重复同步，绕过标志 `bing_bypass_interval_check=true` 可强制刷新一次。
+Cookie 必须含 `.MSA.Auth`（认证字段），缺了不写入；`cn.bing.com` / `www.bing.com` 的请求一律忽略。账号按 `SRCHUID` 里的 GUID 识别（`.MSA.Auth` 会轮换、`_U` 在 App 原生与 WebView 各一套，都不能当账号主键），同一账号只占一个 `bing_ck_N`，同账号多出来的旧变量自动清理。间隔内同值不重复同步，绕过标志 `bing_bypass_interval_check=true` 可强制刷新一次。
 
 ## 🔑 获取青龙应用凭证
 

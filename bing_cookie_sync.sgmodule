@@ -3,13 +3,13 @@
 #!system=ios
 
 [Script]
-# 抓取 cn.bing.com / rewards.bing.com 的请求 Cookie，
-# 两侧 _U 一致且同时带 tifacfaatcs 与 .MSA.Auth 后合并同步到青龙。
+# 只抓 rewards.bing.com 的请求 Cookie，带 .MSA.Auth 即同步到青龙。
 #
-# 浏览器登录 cn.bing.com 或打开 Bing App / rewards.bing.com → 触发一次请求即可。
+# 打开 Bing App 或浏览器访问 https://rewards.bing.com/ → 触发一次请求即可。
+# 账号按 SRCHUID 的 GUID 识别，同一账号只占一个 bing_ck_N。
 #
 # timeout 必须大于脚本内 REQUEST_TIMEOUT × 串行请求数，否则内部超时保护永远不会生效
-bing_cookie_sync = type=http-request,pattern=^https?:\/\/(?:cn\.bing\.com|www\.bing\.com|rewards\.bing\.com)\/,requires-body=0,max-size=0,script-path=https://raw.githubusercontent.com/gjzbbs/jd_surge/main/bing_cookie_sync.js,timeout=20
+bing_cookie_sync = type=http-request,pattern=^https?:\/\/rewards\.bing\.com\/,requires-body=0,max-size=0,script-path=https://raw.githubusercontent.com/gjzbbs/jd_surge/main/bing_cookie_sync.js,timeout=20
 
 [MITM]
-hostname = %APPEND% cn.bing.com, www.bing.com, rewards.bing.com
+hostname = %APPEND% rewards.bing.com
